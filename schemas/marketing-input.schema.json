@@ -1,0 +1,151 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Marketing Input",
+  "description": "Deterministisch abgeleitete Entscheidungsgrundlage: Fakten, Ableitungen und System-Defaults klar getrennt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["meta", "company", "facts", "inferences", "defaults", "channel_scores", "content_pillars", "people", "asset_selection", "guardrails"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["created_at", "source_profile", "mode"],
+      "properties": {
+        "created_at": { "type": "string", "format": "date-time" },
+        "source_profile": { "type": "string" },
+        "mode": { "type": "string", "enum": ["leadmagnet"] }
+      }
+    },
+    "company": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "short_name", "industry", "description", "target_group", "business_orientation", "market_scope", "website", "contact", "legal"],
+      "properties": {
+        "name": { "type": "string" },
+        "short_name": { "type": "string" },
+        "industry": { "type": "string" },
+        "description": { "type": "string" },
+        "target_group": { "type": "string" },
+        "business_orientation": { "type": "string", "enum": ["b2b", "b2c", "mixed", "unknown"] },
+        "market_scope": { "type": "string", "enum": ["local", "regional", "national", "international", "unknown"] },
+        "website": { "type": "string" },
+        "contact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["email", "phone", "address"],
+          "properties": {
+            "email": { "type": ["string", "null"] },
+            "phone": { "type": ["string", "null"] },
+            "address": { "type": ["string", "null"] }
+          }
+        },
+        "legal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ust_id", "handelsregister", "registergericht"],
+          "properties": {
+            "ust_id": { "type": ["string", "null"] },
+            "handelsregister": { "type": ["string", "null"] },
+            "registergericht": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "facts": { "type": "array", "items": { "$ref": "#/definitions/statement" } },
+    "inferences": { "type": "array", "items": { "$ref": "#/definitions/statement" } },
+    "defaults": { "type": "array", "items": { "$ref": "#/definitions/statement" } },
+    "channel_scores": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["channel", "score", "role", "reasons"],
+        "properties": {
+          "channel": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
+          "score": { "type": "number", "minimum": 0, "maximum": 1 },
+          "role": { "type": "string" },
+          "reasons": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+        }
+      }
+    },
+    "content_pillars": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "share_percent", "rationale", "source_refs"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "share_percent": { "type": "integer", "minimum": 5, "maximum": 60 },
+          "rationale": { "type": "string" },
+          "source_refs": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "people": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "role", "email", "telefon", "source_url", "textbeleg"],
+        "properties": {
+          "name": { "type": "string" },
+          "role": { "type": ["string", "null"] },
+          "email": { "type": ["string", "null"] },
+          "telefon": { "type": ["string", "null"] },
+          "source_url": { "type": ["string", "null"] },
+          "textbeleg": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "asset_selection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["logo", "hero_image", "screenshots"],
+      "properties": {
+        "logo": { "type": ["string", "null"] },
+        "hero_image": { "type": ["string", "null"] },
+        "screenshots": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "guardrails": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tone", "no_gos", "regulated_industry", "claims_policy", "review_required"],
+      "properties": {
+        "tone": { "type": "array", "items": { "type": "string" } },
+        "no_gos": { "type": "array", "items": { "type": "string" } },
+        "regulated_industry": { "type": "boolean" },
+        "claims_policy": { "type": "string" },
+        "review_required": { "type": "boolean" }
+      }
+    }
+  },
+  "definitions": {
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "quote"],
+      "properties": {
+        "url": { "type": ["string", "null"] },
+        "quote": { "type": "string" }
+      }
+    },
+    "statement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "value", "origin", "confidence", "evidence"],
+      "properties": {
+        "id": { "type": "string" },
+        "value": { "type": "string" },
+        "origin": { "type": "string", "enum": ["website_fact", "derived_inference", "system_default"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "evidence": { "type": "array", "items": { "$ref": "#/definitions/evidence" } }
+      }
+    }
+  }
+}

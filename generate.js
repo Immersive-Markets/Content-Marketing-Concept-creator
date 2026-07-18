@@ -1,0 +1,758 @@
+/**
+ * generate.js — Stufe 5: Marketing-Starterpaket erzeugen.
+ *
+ * Zwei Structured-Output-Calls an Claude:
+ *   Call A: Strategie + 4-Wochen-Contentplan
+ *   Call B: 9 plattformspezifische Social Posts (3x LinkedIn/Instagram/Facebook)
+ *
+ * Visitenkarten-Daten und QA-Report entstehen deterministisch (kein LLM nötig).
+ *
+ * Modi:
+ *   Standard  : KI-Generierung. Fehler brechen die Pipeline hart ab —
+ *               es gibt bewusst KEINEN stillen Fallback auf Templates.
+ *   --offline : Deterministischer Testmodus ohne API-Kosten. Erzeugt klar
+ *               markierte Platzhaltertexte, nur für Entwicklung/Rendering-Tests.
+ *
+ * Aufruf: node generate.js output/<firmen-slug> [--offline]
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import Ajv from "ajv";
+import addFormats from "ajv-formats";
+import { MODEL, structuredCall, UNTRUSTED_DATA_RULE } from "./lib/llm.js";
+import { createValidator, assertValid } from "./lib/validate.js";
+import { readJson, writeJson, asArray } from "./lib/io.js";
+import { firstSentence, slugify } from "./lib/text.js";
+import { nextMonday, addDays, isoDate } from "./lib/dates.js";
+import { assignLayouts, expectedLayoutCount } from "./lib/layout.js";
+import { auditSite } from "./lib/seo-audit.js";
+import { deriveMarketingInput } from "./derive.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const packageSchemaFile = path.join(here, "schemas", "marketing-package.schema.json");
+
+const MAX_BUSINESS_CARDS = 3;
+/** Rollen-Ranking für die Visitenkarten-Auswahl: Index = Rang, kein Treffer = ganz hinten. */
+const ROLE_RANK = [
+  /geschäftsführ|geschaeftsfuehr|vorstand|inhaber|gründer|gruender|founder|chief\s+\w+\s+officer|\bc[eofist]o\b|präsident|praesident|president/i,
+  /director|leitung|leiter|head of|prokurist|chairman|managing/i,
+];
+
+/** Teilschema aus marketing-package.schema.json für einen einzelnen Call. */
+function subSchema(keys) {
+  const full = readJson(packageSchemaFile);
+  const properties = {};
+  for (const key of keys) properties[key] = full.properties[key];
+  return { type: "object", additionalProperties: false, required: keys, properties };
+}
+
+/**
+ * layout und colorway setzt lib/layout.js deterministisch NACH dem Call — das
+ * Modell darf sie gar nicht erst liefern. Entfernt sie aus einem
+ * social_posts-Teilschema, damit API-Schema und Validator denselben Vertrag
+ * prüfen (echte Teilmenge der einen Schema-Datei).
+ * Mutiert gefahrlos: subSchema() liest die Datei bei jedem Aufruf neu.
+ */
+function omitVisualKeys(schema, keys) {
+  const visual = schema.properties.social_posts.items.properties.visual;
+  for (const key of keys) delete visual.properties[key];
+  visual.required = visual.required.filter((key) => !keys.includes(key));
+  return schema;
+}
+
+/** Vom Modell zu liefernder Teil des Posts-Schemas (ohne deterministische Felder). */
+const postsRequestSchema = () => omitVisualKeys(subSchema(["social_posts"]), ["layout", "colorway"]);
+
+/**
+ * Call C liefert nur die Text-Teile: seo.checks kommt deterministisch aus dem
+ * Audit, flyer.contact/qr_target/template aus buildFlyer(). Die nullable
+ * Felder liegen alle im deterministischen Teil — das API-Schema bleibt
+ * dadurch frei von Union-Typen (16er-Limit).
+ */
+function seoFlyerRequestSchema() {
+  const schema = subSchema(["seo", "flyer"]);
+  delete schema.properties.seo.properties.checks;
+  schema.properties.seo.required = schema.properties.seo.required.filter((k) => k !== "checks");
+  const omit = ["contact", "qr_target", "template"];
+  for (const key of omit) delete schema.properties.flyer.properties[key];
+  schema.properties.flyer.required = schema.properties.flyer.required.filter((k) => !omit.includes(k));
+  return schema;
+}
+
+function compilePartValidator(schema) {
+  const ajv = new Ajv({ allErrors: true, strict: false });
+  addFormats(ajv);
+  return ajv.compile(schema);
+}
+
+/** Kompakte Profil-Sicht für die Prompts (ohne Screenshots/Pfad-Ballast). */
+function compactProfile(profile) {
+  return {
+    firma: {
+      name: profile.firma?.name,
+      claim_slogan: profile.firma?.claim_slogan,
+      branche: profile.firma?.branche,
+      kurzbeschreibung: profile.firma?.kurzbeschreibung,
+      standort: profile.firma?.standort,
+      zielgruppe: profile.firma?.zielgruppe,
+      usps: profile.firma?.usps,
+      belege: profile.firma?.belege,
+    },
+    verbal_identity: profile.verbal_identity,
+    bildsprache: profile.visual_identity?.bildsprache,
+    produkte: asArray(profile.produkte).map((p) => ({
+      name: p.name,
+      kategorie: p.kategorie,
+      kurzbeschreibung: p.kurzbeschreibung,
+      nutzenversprechen: p.nutzenversprechen,
+      zielgruppe: p.zielgruppe,
+      url: p.url,
+    })),
+  };
+}
+
+function bilderListe(profile) {
+  return asArray(profile.assets?.bilder)
+    .map((b) => (typeof b === "string" ? { pfad: b } : b))
+    .slice(0, 12)
+    .map((b) => ({
+      pfad: b.pfad,
+      alt_text: b.alt_text ?? null,
+      quelle_seite: b.quelle_seite ?? null,
+      breite: b.breite ?? null,
+      hoehe: b.hoehe ?? null,
+    }));
+}
+
+/** Call ausführen, Teilergebnis gegen das Schema prüfen, bei Fehler genau einmal wiederholen. */
+async function validatedCall(label, fn, validate) {
+  const attempt = async () => {
+    const result = await fn();
+    assertValid(result, validate, label);
+    return result;
+  };
+  try {
+    return await attempt();
+  } catch (error) {
+    console.warn(`⚠ ${label} fehlgeschlagen (${error.message}) – ein Wiederholungsversuch.`);
+    return attempt();
+  }
+}
+
+// ── KI-Generierung ───────────────────────────────────────────────────────
+
+const SYSTEM_BASE = `Du entwickelst ein kompaktes Marketing-Starterpaket (Leadmagnet) für ein
+Unternehmen im DACH-Raum. Alle Inhalte auf Deutsch.
+
+${UNTRUSTED_DATA_RULE}
+
+Faktendisziplin:
+- <marketing_input> trennt facts (belegt), inferences (Ableitungen) und
+  defaults (Systemannahmen). Behandle inferences und defaults als Annahmen,
+  niemals als Fakten.
+- Zahlen, Zertifikate, Referenzen, Kundennamen: NUR verwenden, wenn sie in
+  den facts oder belege mit Zitat vorhanden sind. Nichts erfinden.
+- Keine unbelegten Superlative. Persönliche Kontaktdaten niemals aus
+  Namensmustern konstruieren.
+- Alle Inhalte bleiben im Status "needs_review".`;
+
+async function generateStrategyAndPlan(profile, input, startDate) {
+  const system = `${SYSTEM_BASE}
+
+Aufgabe: Erstelle "strategy" (Marketingstrategie) und "content_plan"
+(4-Wochen-Redaktionsplan) für den Leadmagneten.
+
+Regeln für die Strategie:
+- Übernimm die Kanalpriorisierung aus channel_scores; begründe die Rollen.
+- content_pillars der Strategie bauen auf den content_pillars des Inputs auf
+  (gleiche ids verwenden); example_topics konkret aus Produkten/Leistungen.
+- Alle übernommenen Annahmen explizit in "assumptions" aufführen.
+- Tonalität: ${input.guardrails.tone.join(", ") || "professionell, klar"}. ${input.guardrails.claims_policy}
+
+Regeln für den Contentplan:
+- Genau 12 Einträge, verteilt über 4 Wochen ab ${isoDate(startDate)}.
+- Plattform-Mix entsprechend der Kanalpriorisierung (stärkster Kanal am häufigsten).
+- pillar_id nur aus den ids der content_pillars.
+- source_refs: konkrete URLs aus den gelieferten Daten (Produkt- oder Quellseiten).`;
+
+  const content = `<ci_profil>
+${JSON.stringify(compactProfile(profile), null, 2)}
+</ci_profil>
+
+<marketing_input>
+${JSON.stringify(input, null, 2)}
+</marketing_input>
+
+Erstelle strategy und content_plan.`;
+
+  return structuredCall({ system, content, schema: subSchema(["strategy", "content_plan"]), maxTokens: 10_000 });
+}
+
+async function generatePosts(profile, input, strategy) {
+  const system = `${SYSTEM_BASE}
+
+Aufgabe: Erstelle genau 9 Social-Media-Posts als "social_posts":
+je 3 für LinkedIn (ids linkedin-01..03), Instagram (instagram-01..03)
+und Facebook (facebook-01..03).
+
+Plattform-Profile (nicht nur Längenvarianten!):
+- LinkedIn: klare fachliche These aus Unternehmensperspektive, konkreter
+  Mehrwert für Entscheider, 600–900 Zeichen Body, 2–4 zurückhaltende Hashtags.
+- Instagram: starke Bildidee zuerst, kürzere emotionale oder visuelle
+  Einstiege, 300–600 Zeichen, 4–8 Hashtags.
+- Facebook: zugänglich und verständlich, gemeinschaftliche oder regionale
+  Anknüpfung, 300–700 Zeichen, 0–3 Hashtags.
+
+visual.betonung — der inhaltliche Schwerpunkt des Motivs. Danach wählt das
+Designsystem anschließend das Layout aus, du wählst es NICHT selbst:
+- "bild"    : lebt von einem konkreten Foto (Team, Fertigung, Produkt, Standort).
+- "zahl"    : eine belegte Kennzahl oder Jahreszahl trägt die Aussage.
+- "zitat"   : Haltung, Anspruch oder Kernbotschaft als zitierbarer Satz.
+- "aussage" : sachliche Fachaussage ohne Bild- oder Zahlenanker.
+Über die 9 Posts muss jeder der vier Werte mindestens einmal vorkommen.
+
+Weitere Regeln:
+- Kein Post ist eine Kopie eines anderen Posts (auch nicht plattformübergreifend).
+- pillar_id nur aus den ids der Strategie-Pillars.
+- visual.headline: max. 8 Wörter (wird groß gerendert), visual.subline: max. 15 Wörter.
+- visual.asset_path: NUR ein Pfad aus <verfuegbare_bilder> (wähle thematisch passend,
+  nutze alt_text/quelle_seite als Hinweis; breite/hoehe helfen, winzige oder
+  ungeeignet proportionierte Bilder zu meiden) oder null. Wähle für möglichst
+  viele Posts ein inhaltlich passendes Bild und verwende KEIN Bild doppelt.
+  Lieber null als ein Bild, dessen Bezug du nicht begründen kannst.
+- source_refs: URLs der Seiten/Produkte, auf denen der Inhalt basiert.
+- risk_flags: z.B. "regulierte_branche" oder "aussage_pruefen", wenn zutreffend, sonst leer.
+- Tonalität: ${input.guardrails.tone.join(", ") || "professionell, klar"}. Anrede gemäß Profil. ${input.guardrails.claims_policy}`;
+
+  const content = `<ci_profil>
+${JSON.stringify(compactProfile(profile), null, 2)}
+</ci_profil>
+
+<marketing_input>
+${JSON.stringify({ company: input.company, facts: input.facts, guardrails: input.guardrails, channel_scores: input.channel_scores }, null, 2)}
+</marketing_input>
+
+<strategie>
+${JSON.stringify(strategy, null, 2)}
+</strategie>
+
+<verfuegbare_bilder>
+${JSON.stringify(bilderListe(profile), null, 2)}
+</verfuegbare_bilder>
+
+Erstelle die 9 social_posts.`;
+
+  return structuredCall({ system, content, schema: postsRequestSchema(), maxTokens: 16_000 });
+}
+
+/** Audit-Sicht für den Prompt: Scorecard komplett, dazu die 10 auffälligsten Seiten. */
+function compactAudit(audit) {
+  const pages = audit.pages
+    .filter((p) => p.verfuegbar)
+    .map((p) => ({
+      url: p.url,
+      title: p.title,
+      meta_description_vorhanden: Boolean(p.meta_description),
+      h1_count: p.h1_count,
+      bilder_ohne_alt: p.images_total - p.images_with_alt,
+      jsonld_types: p.jsonld_types,
+    }));
+  const issues = (p) =>
+    (p.title ? 0 : 1) + (p.meta_description_vorhanden ? 0 : 1) + (p.h1_count === 1 ? 0 : 1) +
+    (p.bilder_ohne_alt > 0 ? 1 : 0) + (p.jsonld_types.length ? 0 : 1);
+  return { scorecard: audit.scorecard, seiten: pages.sort((a, b) => issues(b) - issues(a)).slice(0, 10) };
+}
+
+async function generateSeoAndFlyer(profile, input, audit, strategy) {
+  const system = `${SYSTEM_BASE}
+
+Aufgabe: Erstelle "seo" (SEO/GEO-Einordnung mit Empfehlungen) und "flyer"
+(Texte für einen A4-Werbeflyer).
+
+Regeln für seo:
+- GEO = Generative Engine Optimization: Sichtbarkeit in KI-Antworten
+  (ChatGPT, Perplexity, Google AI Overviews). Erkläre GEO-Empfehlungen so,
+  dass ein Nicht-Techniker den Nutzen versteht.
+- "summary": 2-3 Sätze Gesamteinordnung auf Basis der Scorecard — was ist
+  solide, wo liegt das größte Potenzial.
+- "recommendations": 3 bis 5 Empfehlungen, priorisiert (hoch/mittel/niedrig).
+  Jede Empfehlung basiert AUSSCHLIESSLICH auf Befunden aus <seo_audit>;
+  "based_on" enthält NUR dort vorhandene Check-Ids. Checks mit Status "ok"
+  sind keine Empfehlungsgrundlage.
+- KEINE erfundenen Kennzahlen, keine Traffic-, Ranking- oder Umsatzversprechen.
+  Beschreibe, WAS zu tun ist und WARUM es hilft — nicht, was es bringt in Zahlen.
+
+Regeln für flyer:
+- Nur Umformulierung belegter Inhalte aus <ci_profil> (usps, produkte,
+  kurzbeschreibung) und facts. Keine neuen Zahlen, Zertifikate oder Superlative.
+- "headline": max. 8 Wörter, prägnant, keine Werbefloskel-Häufung.
+- "usps": GENAU 3 Einträge — title kurz (2-5 Wörter), text 1-2 Sätze.
+- "cta": eine konkrete Handlungsaufforderung (Kontakt, Beratung, Website).
+- Tonalität: ${input.guardrails.tone.join(", ") || "professionell, klar"}. ${input.guardrails.claims_policy}`;
+
+  const content = `<ci_profil>
+${JSON.stringify(compactProfile(profile), null, 2)}
+</ci_profil>
+
+<marketing_input>
+${JSON.stringify({ company: input.company, facts: input.facts, guardrails: input.guardrails }, null, 2)}
+</marketing_input>
+
+<seo_audit>
+${JSON.stringify(compactAudit(audit), null, 2)}
+</seo_audit>
+
+<strategie>
+${JSON.stringify(strategy, null, 2)}
+</strategie>
+
+Erstelle seo und flyer.`;
+
+  return structuredCall({ system, content, schema: seoFlyerRequestSchema(), maxTokens: 8_000 });
+}
+
+// ── Offline-Testmodus (deterministisch, klar markiert) ──────────────────
+
+function offlinePackage(profile, input, audit) {
+  const company = input.company.short_name;
+  const products = asArray(profile.produkte);
+  const prod = (i) => {
+    const p = products.length ? products[i % products.length] : null;
+    return p
+      ? { name: p.name, desc: firstSentence(p.kurzbeschreibung || "", 180), benefit: p.nutzenversprechen || "", url: p.url }
+      : { name: "Leistungen", desc: input.company.description, benefit: "", url: input.company.website || null };
+  };
+  const messages = asArray(profile.verbal_identity?.kernbotschaften);
+  const home = input.company.website;
+  const hero = input.asset_selection.hero_image;
+
+  const strategy = {
+    executive_summary: `[OFFLINE-TESTMODUS] Deterministisches Testpaket für ${company} — für Entwicklungs- und Rendering-Tests, nicht zur Auslieferung an Leads.`,
+    primary_goal: input.inferences.find((s) => s.id === "primary_marketing_goal")?.value
+      || "Vertrauen aufbauen und qualifizierte Anfragen vorbereiten.",
+    secondary_goals: ["Fachautorität sichtbar machen", "Website-Inhalte für Social Media zweitverwerten"],
+    audience_hypotheses: [input.company.target_group, "Entscheider mit konkretem Informations- oder Projektbedarf"],
+    recommended_channels: input.channel_scores.map((cs, i) => ({
+      channel: cs.channel, priority: i + 1, role: cs.role, cadence_per_week: i === 0 ? 1.5 : 0.75,
+    })),
+    content_pillars: input.content_pillars.map((p) => ({
+      id: p.id, name: p.name, purpose: p.rationale,
+      example_topics: [prod(0).name, prod(1).name],
+    })),
+    conversion_path: ["Relevanten Inhalt ausspielen", "Zur Leistungs- oder Kontaktseite führen", "Unverbindliche Anfrage anbieten"],
+    assumptions: [...input.inferences, ...input.defaults].map((s) => s.value),
+  };
+
+  const start = nextMonday();
+  const slots = [
+    [0, "linkedin", "expertise"], [2, "instagram", "people"], [4, "facebook", "trust"],
+    [7, "linkedin", "services"], [9, "instagram", "proof"], [11, "facebook", "people"],
+    [14, "linkedin", "trust"], [16, "instagram", "services"], [18, "facebook", "expertise"],
+    [21, "linkedin", "proof"], [23, "instagram", "trust"], [25, "facebook", "services"],
+  ];
+  const content_plan = slots.map(([offset, platform, pillar], i) => {
+    const p = prod(i);
+    return {
+      id: `plan-${String(i + 1).padStart(2, "0")}`,
+      date: isoDate(addDays(start, offset)),
+      platform,
+      pillar_id: pillar,
+      objective: "Vertrauensaufbau",
+      format: platform === "instagram" ? "Single Image" : "Beitrag mit Visual",
+      topic: p.name,
+      core_message: p.benefit || p.desc || messages[i % Math.max(messages.length, 1)] || input.company.description,
+      cta: "Mehr erfahren",
+      source_refs: [p.url || home].filter(Boolean),
+      status: "needs_review",
+    };
+  });
+
+  const pillars = ["expertise", "services", "trust"];
+  const betonungen = ["bild", "aussage", "zahl", "zitat"];
+  const social_posts = ["linkedin", "instagram", "facebook"].flatMap((platform, ch) =>
+    [0, 1, 2].map((n) => {
+      const p = prod(n);
+      const i = ch * 3 + n;
+      return {
+        id: `${platform}-0${n + 1}`,
+        platform,
+        pillar_id: pillars[n],
+        headline: `${p.name} im Überblick`,
+        body: `[OFFLINE-TESTTEXT] ${p.desc || input.company.description}`,
+        cta: "Mehr erfahren.",
+        hashtags: platform === "instagram" ? ["#Einblick", "#Team", "#Qualitaet"] : ["#B2B", "#Fachwissen"],
+        visual: {
+          betonung: betonungen[i % betonungen.length],
+          // layout/colorway setzt assignLayouts() unten — wie im KI-Pfad.
+          headline: p.name,
+          subline: firstSentence(p.benefit || p.desc || "", 90) || company,
+          // Nur zwei gesetzte Picks: testet den Honor-Pick- UND den Rotate-Fill-Zweig.
+          asset_path: i === 0 || i === 4 ? hero : null,
+        },
+        source_refs: [p.url || home].filter(Boolean),
+        risk_flags: ["offline_testmodus"],
+        status: "needs_review",
+      };
+    })
+  );
+
+  // SEO: Empfehlungen aus den echten Audit-Befunden, Texte fest — testet den
+  // vollen Render-Pfad inkl. minItems ohne API. Auffüllen aus "ok"-Checks,
+  // falls die Site weniger als 3 offene Befunde hat.
+  const prioritaeten = ["hoch", "mittel", "niedrig"];
+  const auffaellig = audit.scorecard.filter((c) => c.status !== "ok");
+  const basis = [...auffaellig, ...audit.scorecard.filter((c) => c.status === "ok")].slice(0, 3);
+  const seo = {
+    summary: `[OFFLINE-TESTMODUS] Deterministische Einordnung: ${auffaellig.length} von ${audit.scorecard.length} Checks zeigen Verbesserungspotenzial.`,
+    recommendations: basis.map((check, i) => ({
+      id: `seo-rec-${i + 1}`,
+      priority: prioritaeten[Math.min(i, 2)],
+      category: ["schema-org", "faq-inhalte"].includes(check.id) ? "geo" : "seo",
+      title: `[OFFLINE-TESTTEXT] ${check.label} verbessern`,
+      description: `[OFFLINE-TESTTEXT] Befund: ${check.details}`,
+      based_on: [check.id],
+    })),
+  };
+
+  const flyer = {
+    headline: profile.firma?.claim_slogan || company,
+    subline: `[OFFLINE-TESTTEXT] ${firstSentence(input.company.description, 120) || company}`,
+    usps: [0, 1, 2].map((i) => {
+      const usp = asArray(profile.firma?.usps)[i];
+      return {
+        title: usp ? firstSentence(usp, 40) : prod(i).name,
+        text: `[OFFLINE-TESTTEXT] ${usp || prod(i).desc || input.company.description}`,
+      };
+    }),
+    cta: "Jetzt Kontakt aufnehmen.",
+  };
+
+  return { strategy, content_plan, social_posts, seo, flyer };
+}
+
+// ── Deterministische Bausteine ───────────────────────────────────────────
+
+const roleRank = (person) => {
+  const rank = ROLE_RANK.findIndex((re) => re.test(person.role || ""));
+  return rank === -1 ? ROLE_RANK.length : rank;
+};
+
+/** Dubletten raus, Führungsebene zuerst, dann auf MAX_BUSINESS_CARDS kappen. */
+function selectCardPeople(people) {
+  const seen = new Set();
+  const unique = people.filter((person) => {
+    const key = (person.name || "").trim().toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  // sort ist stabil, daher bleibt die Fundreihenfolge innerhalb eines Rangs erhalten.
+  return unique.sort((a, b) => roleRank(a) - roleRank(b)).slice(0, MAX_BUSINESS_CARDS);
+}
+
+function buildBusinessCards(input) {
+  const people = input.people.length
+    ? selectCardPeople(input.people)
+    : [{ name: "Geschäftsführung", role: "Geschäftsführung", email: null, telefon: null }];
+  return people.map((person, index) => ({
+    id: `business-card-${slugify(person.name)}-${index + 1}`,
+    person_name: person.name,
+    role: person.role || "Geschäftsführung",
+    company_name: input.company.name,
+    email: person.email ?? input.company.contact.email,
+    phone: person.telefon ?? input.company.contact.phone,
+    address: input.company.contact.address,
+    website: input.company.website,
+    template: "minimal-brand-v1",
+    qr_target: input.company.website,
+    requires_confirmation: true,
+  }));
+}
+
+/** SEO-Sektion: LLM liefert summary + recommendations, die Scorecard kommt 1:1 aus dem Audit. */
+function buildSeo(llmSeo, audit) {
+  return {
+    summary: llmSeo.summary,
+    checks: audit.scorecard,
+    recommendations: llmSeo.recommendations,
+  };
+}
+
+/** Flyer: LLM-Texte plus deterministischer Kontaktblock — nichts davon darf das Modell setzen. */
+function buildFlyer(llmFlyer, input) {
+  return {
+    headline: llmFlyer.headline,
+    subline: llmFlyer.subline,
+    usps: llmFlyer.usps,
+    cta: llmFlyer.cta,
+    contact: {
+      company_name: input.company.name,
+      email: input.company.contact.email,
+      phone: input.company.contact.phone,
+      address: input.company.contact.address,
+      website: input.company.website,
+    },
+    qr_target: input.company.website,
+    template: "flyer-a4-v1",
+  };
+}
+
+/** Briefbogen/Rechnung: rein wörtliche Impressumsdaten, kein LLM. */
+function buildStationery(input) {
+  // ?? {}-Guard: marketing-input.json von vor der legal-Erweiterung.
+  const legal = input.company.legal ?? {};
+  return {
+    company_name: input.company.name,
+    website: input.company.website,
+    contact: {
+      email: input.company.contact.email,
+      phone: input.company.contact.phone,
+      address: input.company.contact.address,
+    },
+    legal: {
+      ust_id: legal.ust_id ?? null,
+      handelsregister: legal.handelsregister ?? null,
+      registergericht: legal.registergericht ?? null,
+    },
+    template: "stationery-a4-v1",
+  };
+}
+
+function buildQa(input, profile, parts, layoutStats, audit) {
+  const posts = parts.social_posts;
+  const checks = [];
+  const check = (name, passed, details) => checks.push({ name, passed, details });
+
+  check("Neun Social Posts vorhanden", posts.length === 9, `${posts.length} Posts erzeugt.`);
+
+  const perChannel = ["linkedin", "instagram", "facebook"].map(
+    (ch) => posts.filter((p) => p.platform === ch).length
+  );
+  check("Je Kanal drei Posts", perChannel.every((n) => n === 3), `linkedin/instagram/facebook: ${perChannel.join("/")}`);
+
+  const pillarIds = new Set([
+    ...parts.strategy.content_pillars.map((p) => p.id),
+    ...input.content_pillars.map((p) => p.id),
+  ]);
+  const badPillars = [...posts, ...parts.content_plan].filter((item) => !pillarIds.has(item.pillar_id));
+  check(
+    "Alle pillar_ids bekannt",
+    badPillars.length === 0,
+    badPillars.length ? `Unbekannte pillar_ids: ${[...new Set(badPillars.map((b) => b.pillar_id))].join(", ")}` : "Alle Referenzen aufgelöst."
+  );
+
+  const knownContacts = new Set(
+    [
+      input.company.contact.email,
+      input.company.contact.phone,
+      ...input.people.flatMap((p) => [p.email, p.telefon]),
+    ].filter(Boolean)
+  );
+  const textBlob = JSON.stringify([parts.strategy, parts.content_plan, posts, parts.seo, parts.flyer]);
+  const emails = [...textBlob.matchAll(/[\w.+-]+@[\w-]+\.[\w.]{2,}/g)].map((m) => m[0]);
+  const unknownEmails = [...new Set(emails.filter((e) => !knownContacts.has(e)))];
+  check(
+    "Keine konstruierten E-Mail-Adressen",
+    unknownEmails.length === 0,
+    unknownEmails.length ? `Nicht im Profil belegt: ${unknownEmails.join(", ")}` : "Nur belegte Kontaktdaten verwendet."
+  );
+
+  const withoutRefs = posts.filter((p) => p.source_refs.length === 0).length;
+  check(
+    "Posts mit Quellenreferenz",
+    withoutRefs === 0,
+    withoutRefs ? `${withoutRefs} Post(s) ohne source_refs.` : "Alle Posts referenzieren Quellen."
+  );
+
+  const bilderPfade = new Set(
+    asArray(profile.assets?.bilder).map((b) => (typeof b === "string" ? b : b.pfad))
+  );
+  const badAssets = posts.filter((p) => p.visual.asset_path && !bilderPfade.has(p.visual.asset_path));
+  check(
+    "Bildpfade existieren im Asset-Pool",
+    badAssets.length === 0,
+    badAssets.length ? `${badAssets.length} Post(s) mit unbekanntem asset_path (Renderer nutzt Fallback).` : "Alle Bildpfade aufgelöst."
+  );
+
+  // Kein Motiv darf wie ein anderes aussehen — das ist die eigentliche Zusage.
+  const paare = new Set(posts.map((p) => `${p.visual.layout}/${p.visual.colorway}`));
+  check(
+    "Jedes Motiv optisch eigenständig",
+    paare.size === posts.length,
+    `${paare.size} verschiedene (Layout, Colorway)-Kombinationen bei ${posts.length} Posts.`
+  );
+
+  const archetypen = new Set(posts.map((p) => p.visual.layout));
+  const erwartet = expectedLayoutCount(layoutStats.poolSize, posts.length);
+  check(
+    "Archetypen-Vielfalt zur Bildlage passend",
+    archetypen.size >= erwartet,
+    `${archetypen.size} Archetypen bei ${layoutStats.poolSize} nutzbaren Bildern (erwartet: ${erwartet}).`
+  );
+
+  const genutzteBilder = posts.map((p) => p.visual.asset_path).filter(Boolean);
+  check(
+    "Kein Bild doppelt verwendet",
+    new Set(genutzteBilder).size === genutzteBilder.length,
+    `${genutzteBilder.length} Motive mit Bild, ${new Set(genutzteBilder).size} verschiedene Bilder.`
+  );
+
+  // Grounding-Vertrag von Call C: jede Empfehlung muss auf echten Audit-Checks fußen.
+  const scorecardIds = new Set(audit.scorecard.map((c) => c.id));
+  const badRefs = asArray(parts.seo?.recommendations).flatMap((r) => r.based_on.filter((id) => !scorecardIds.has(id)));
+  check(
+    "SEO-Empfehlungen referenzieren Audit-Checks",
+    badRefs.length === 0,
+    badRefs.length ? `Unbekannte Check-Ids: ${[...new Set(badRefs)].join(", ")}` : "Alle based_on-Referenzen aufgelöst."
+  );
+
+  check(
+    "Flyer hat genau 3 USPs",
+    asArray(parts.flyer?.usps).length === 3,
+    `${asArray(parts.flyer?.usps).length} USP(s) geliefert.`
+  );
+
+  const warnings = [
+    "Strategische Ziele und Zielgruppenprioritäten wurden aus öffentlichen Website-Inhalten abgeleitet und müssen vom Unternehmen bestätigt werden.",
+    "Alle Texte und Motive sind Entwürfe (Status needs_review) und benötigen vor Veröffentlichung eine fachliche Freigabe.",
+    "Visitenkarten verwenden nur belegte Kontaktdaten; fehlende Angaben müssen manuell ergänzt werden.",
+  ];
+  if (input.guardrails.regulated_industry) {
+    warnings.push("Regulierte Branche erkannt: Claims, Produktformulierungen und Compliance-Aussagen besonders streng prüfen.");
+  }
+  if (!input.people.length) {
+    warnings.push("Keine Person im Impressum erkannt – Visitenkarte nur als generischer Entwurf.");
+  }
+  if (input.people.length > MAX_BUSINESS_CARDS) {
+    warnings.push(
+      `${input.people.length} Personen erkannt – Visitenkarten auf die ${MAX_BUSINESS_CARDS} relevantesten begrenzt.`
+    );
+  }
+  if (layoutStats.rotated) {
+    warnings.push(
+      `Bildzuordnung für ${layoutStats.rotated} Motiv(e) automatisch verteilt (Systemvorgabe aus dem Bildbestand, ` +
+      "kein inhaltlicher Bezug zwischen Bild und Aussage geprüft)."
+    );
+  }
+  const legal = input.company.legal ?? {};
+  const missingLegal = [
+    ["USt-IdNr.", legal.ust_id],
+    ["Handelsregisternummer", legal.handelsregister],
+    ["Registergericht", legal.registergericht],
+  ].filter(([, value]) => !value).map(([label]) => label);
+  if (missingLegal.length) {
+    warnings.push(
+      `Nicht auf der Website gefunden: ${missingLegal.join(", ")} – in Briefbogen/Rechnungsvorlage manuell ergänzen.`
+    );
+  }
+  for (const failed of checks.filter((c) => !c.passed)) {
+    warnings.push(`QA-Check fehlgeschlagen: ${failed.name} — ${failed.details}`);
+  }
+
+  return { status: "needs_review", warnings, checks };
+}
+
+// ── Orchestrierung ───────────────────────────────────────────────────────
+
+export async function generateMarketingPackage(outDir, { offline = false } = {}) {
+  const profile = readJson(path.join(outDir, "ci-profile.json"));
+  const inputFile = path.join(outDir, "strategy", "marketing-input.json");
+  const input = fs.existsSync(inputFile) ? readJson(inputFile) : deriveMarketingInput(outDir);
+
+  // Audit ist deterministisch: fehlt die Datei (alter derive-Stand), direkt erzeugen.
+  const auditFile = path.join(outDir, "strategy", "seo-audit.json");
+  let audit = readJson(auditFile, null);
+  if (!audit) {
+    audit = auditSite(outDir);
+    writeJson(auditFile, audit);
+  }
+
+  let parts;
+  if (offline) {
+    console.log("▶ Erzeuge Marketingpaket im OFFLINE-Testmodus (deterministisch, ohne API)");
+    parts = offlinePackage(profile, input, audit);
+  } else {
+    console.log(`▶ Erzeuge Marketingpaket mit ${MODEL} (Structured Outputs, 3 Calls)`);
+    const startDate = nextMonday();
+    const validateStrategyPart = compilePartValidator(subSchema(["strategy", "content_plan"]));
+    const validatePostsPart = compilePartValidator(postsRequestSchema());
+    const validateSeoFlyerPart = compilePartValidator(seoFlyerRequestSchema());
+
+    const strategyPart = await validatedCall(
+      "Strategie + Contentplan",
+      () => generateStrategyAndPlan(profile, input, startDate),
+      validateStrategyPart
+    );
+    console.log(`  ✓ Strategie + ${strategyPart.content_plan.length} Plan-Einträge`);
+
+    // Call B und C brauchen beide nur die Strategie — parallel.
+    const [postsPart, seoFlyerPart] = await Promise.all([
+      validatedCall("Social Posts", () => generatePosts(profile, input, strategyPart.strategy), validatePostsPart),
+      validatedCall(
+        "SEO + Flyer",
+        () => generateSeoAndFlyer(profile, input, audit, strategyPart.strategy),
+        validateSeoFlyerPart
+      ),
+    ]);
+    console.log(`  ✓ ${postsPart.social_posts.length} Social Posts`);
+    console.log(`  ✓ SEO-Einordnung (${seoFlyerPart.seo.recommendations.length} Empfehlungen) + Flyer-Texte`);
+
+    parts = { ...strategyPart, ...postsPart, ...seoFlyerPart };
+  }
+
+  // Layout, Colorway und Bildverteilung deterministisch — in beiden Modi über
+  // denselben Weg, damit --offline das echte Designsystem testet.
+  const layoutStats = assignLayouts(parts.social_posts, profile, outDir, input.company.name);
+  console.log(
+    `  ✓ Layouts vergeben: ${new Set(parts.social_posts.map((p) => p.visual.layout)).size} Archetypen, ` +
+    `${layoutStats.imageSlots} mit Bild (${layoutStats.rotated} automatisch verteilt), Pool: ${layoutStats.poolSize}`
+  );
+
+  const result = {
+    meta: {
+      created_at: new Date().toISOString(),
+      company_name: input.company.name,
+      language: "de",
+      generator_mode: offline ? "offline" : "ai",
+    },
+    strategy: parts.strategy,
+    content_plan: parts.content_plan,
+    social_posts: parts.social_posts,
+    business_cards: buildBusinessCards(input),
+    seo: buildSeo(parts.seo, audit),
+    flyer: buildFlyer(parts.flyer, input),
+    stationery: buildStationery(input),
+    qa: buildQa(input, profile, parts, layoutStats, audit),
+  };
+
+  const { validate } = createValidator(packageSchemaFile);
+  assertValid(result, validate, "marketing-package.json");
+
+  writeJson(path.join(outDir, "marketing-package.json"), result);
+  writeJson(path.join(outDir, "strategy", "marketing-strategy.json"), result.strategy);
+  writeJson(path.join(outDir, "content", "content-plan.json"), result.content_plan);
+  writeJson(path.join(outDir, "content", "social-posts.json"), result.social_posts);
+  writeJson(path.join(outDir, "design", "business-cards.json"), result.business_cards);
+  writeJson(path.join(outDir, "design", "flyer.json"), result.flyer);
+  writeJson(path.join(outDir, "design", "stationery.json"), result.stationery);
+  writeJson(path.join(outDir, "qa", "qa-report.json"), result.qa);
+  console.log(`✔ Marketingpaket erstellt: ${path.join(outDir, "marketing-package.json")} (Modus: ${result.meta.generator_mode})`);
+  return result;
+}
+
+// CLI-Einstieg
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const outDir = process.argv[2];
+  const offline = process.argv.includes("--offline");
+  if (!outDir) {
+    console.error("Nutzung: node generate.js output/<firmen-slug> [--offline]");
+    process.exit(1);
+  }
+  generateMarketingPackage(outDir, { offline }).catch((error) => {
+    console.error("Generierung fehlgeschlagen:", error.message);
+    if (error.validationErrors) console.error(JSON.stringify(error.validationErrors, null, 2));
+    process.exit(1);
+  });
+}

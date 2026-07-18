@@ -1,0 +1,270 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CI-Profil V2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["meta", "firma", "visual_identity", "verbal_identity", "produkte", "assets"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "quelle_url", "extrahiert_am", "gecrawlte_seiten", "extraktions_confidence"],
+      "properties": {
+        "schema_version": { "type": "integer" },
+        "quelle_url": { "type": "string" },
+        "extrahiert_am": { "type": "string", "format": "date-time" },
+        "gecrawlte_seiten": { "type": "array", "items": { "type": "string" } },
+        "extraktions_confidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["farben", "fonts", "firma", "tone_of_voice", "produkte"],
+          "description": "Selbsteinschätzung des LLM pro Bereich, 0-1",
+          "properties": {
+            "farben": { "type": ["number", "null"] },
+            "fonts": { "type": ["number", "null"] },
+            "firma": { "type": ["number", "null"] },
+            "tone_of_voice": { "type": ["number", "null"] },
+            "produkte": { "type": ["number", "null"] }
+          }
+        }
+      }
+    },
+    "firma": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name", "rechtsform", "claim_slogan", "branche", "kurzbeschreibung",
+        "standort", "gruendungsjahr", "mitarbeiterzahl_hinweis", "zielgruppe",
+        "usps", "personen", "belege", "kontakt", "rechtsangaben"
+      ],
+      "properties": {
+        "name": { "type": "string" },
+        "rechtsform": { "type": ["string", "null"] },
+        "claim_slogan": { "type": ["string", "null"] },
+        "branche": { "type": ["string", "null"] },
+        "kurzbeschreibung": { "type": "string", "description": "2-3 Sätze, faktisch" },
+        "standort": { "type": ["string", "null"] },
+        "gruendungsjahr": { "type": ["integer", "null"] },
+        "mitarbeiterzahl_hinweis": { "type": ["string", "null"] },
+        "zielgruppe": { "type": ["string", "null"] },
+        "usps": { "type": "array", "items": { "type": "string" } },
+        "personen": {
+          "type": "array",
+          "description": "Geschäftsführung / benannte Ansprechpersonen. NUR wörtlich von der Website (v.a. Impressum). Kontaktdaten niemals aus Namensmustern konstruieren.",
+          "items": { "$ref": "#/$defs/person" }
+        },
+        "belege": {
+          "type": "array",
+          "description": "Quellenbelege für faktische Aussagen (USPs, Gründungsjahr, Mitarbeiterzahl, Zertifikate, Zahlen).",
+          "items": { "$ref": "#/$defs/beleg" }
+        },
+        "rechtsangaben": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Pflichtangaben aus dem Impressum. NUR wörtlich übernehmen, niemals konstruieren oder aus anderen Angaben ableiten.",
+          "required": ["ust_id", "handelsregister", "registergericht"],
+          "properties": {
+            "ust_id": { "type": ["string", "null"], "description": "Umsatzsteuer-Identifikationsnummer, wörtlich aus dem Impressum, z.B. 'DE123456789'" },
+            "handelsregister": { "type": ["string", "null"], "description": "Handelsregisternummer wörtlich, z.B. 'HRB 12345'" },
+            "registergericht": { "type": ["string", "null"], "description": "Registergericht wörtlich, z.B. 'Amtsgericht Ulm'" }
+          }
+        },
+        "kontakt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["email", "telefon", "adresse", "social"],
+          "properties": {
+            "email": { "type": ["string", "null"] },
+            "telefon": { "type": ["string", "null"] },
+            "adresse": { "type": ["string", "null"] },
+            "social": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["linkedin", "instagram", "facebook", "youtube", "xing", "tiktok"],
+              "properties": {
+                "linkedin": { "type": ["string", "null"] },
+                "instagram": { "type": ["string", "null"] },
+                "facebook": { "type": ["string", "null"] },
+                "youtube": { "type": ["string", "null"] },
+                "xing": { "type": ["string", "null"] },
+                "tiktok": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      }
+    },
+    "visual_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["farben", "typografie", "logo", "bildsprache", "layout_charakter"],
+      "properties": {
+        "farben": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["primaer", "sekundaer", "akzent", "hintergrund", "text", "quelle"],
+          "properties": {
+            "primaer": { "$ref": "#/$defs/farbe" },
+            "sekundaer": { "$ref": "#/$defs/farbe" },
+            "akzent": { "type": "array", "items": { "$ref": "#/$defs/farbe" } },
+            "hintergrund": { "$ref": "#/$defs/farbe" },
+            "text": { "$ref": "#/$defs/farbe" },
+            "quelle": {
+              "type": "string",
+              "enum": ["css_variables", "computed_styles", "screenshot_analyse", "gemischt"]
+            }
+          }
+        },
+        "typografie": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["headline_font", "body_font", "font_quellen", "fallback_stack"],
+          "properties": {
+            "headline_font": { "type": ["string", "null"] },
+            "body_font": { "type": ["string", "null"] },
+            "font_quellen": { "type": "array", "items": { "type": "string" }, "description": "z.B. Google Fonts URLs, @font-face src" },
+            "fallback_stack": { "type": ["string", "null"] }
+          }
+        },
+        "logo": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["primaer_url", "varianten", "favicon_url", "beschreibung"],
+          "properties": {
+            "primaer_url": { "type": ["string", "null"] },
+            "varianten": { "type": "array", "items": { "type": "string" } },
+            "favicon_url": { "type": ["string", "null"] },
+            "beschreibung": { "type": ["string", "null"], "description": "Form, Farben, Stil in Worten" }
+          }
+        },
+        "bildsprache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stil", "farbstimmung", "motive", "menschen_sichtbar"],
+          "properties": {
+            "stil": { "type": ["string", "null"], "description": "z.B. authentische Mitarbeiterfotos, Stock, technische Renderings" },
+            "farbstimmung": { "type": ["string", "null"] },
+            "motive": { "type": "array", "items": { "type": "string" } },
+            "menschen_sichtbar": { "type": "boolean" }
+          }
+        },
+        "layout_charakter": { "type": ["string", "null"], "description": "z.B. cleanes Grid, viel Weißraum, verspielt, dicht" }
+      }
+    },
+    "verbal_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tone_of_voice", "sprachmuster", "kernbotschaften", "werte", "no_gos_abgeleitet"],
+      "properties": {
+        "tone_of_voice": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["anrede", "formalitaet", "fachlichkeit", "emotionalitaet", "attribute", "beschreibung"],
+          "properties": {
+            "anrede": { "type": "string", "enum": ["Du", "Sie", "gemischt", "unpersoenlich"] },
+            "formalitaet": { "type": "integer", "enum": [1, 2, 3, 4, 5], "description": "1=locker, 5=sehr formell" },
+            "fachlichkeit": { "type": "integer", "enum": [1, 2, 3, 4, 5] },
+            "emotionalitaet": { "type": "integer", "enum": [1, 2, 3, 4, 5] },
+            "attribute": { "type": "array", "items": { "type": "string" }, "description": "max. 6, z.B. bodenständig, präzise, selbstbewusst" },
+            "beschreibung": { "type": "string", "description": "3-5 Sätze Charakterisierung mit Begründung aus konkreten Textbeobachtungen" }
+          }
+        },
+        "sprachmuster": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["typische_formulierungen", "wiederkehrende_begriffe", "satzlaenge", "anglizismen_nutzung"],
+          "properties": {
+            "typische_formulierungen": { "type": "array", "items": { "type": "string" }, "description": "max. 8, nur wörtlich oder fast wörtlich von der Website" },
+            "wiederkehrende_begriffe": { "type": "array", "items": { "type": "string" } },
+            "satzlaenge": { "type": "string", "enum": ["kurz", "mittel", "lang", "gemischt"] },
+            "anglizismen_nutzung": { "type": "string", "enum": ["keine", "wenig", "moderat", "viel"] }
+          }
+        },
+        "kernbotschaften": { "type": "array", "items": { "type": "string" }, "description": "max. 5" },
+        "werte": { "type": "array", "items": { "type": "string" } },
+        "no_gos_abgeleitet": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Was zur Marke NICHT passen würde, abgeleitet aus dem Auftritt"
+        }
+      }
+    },
+    "produkte": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "kategorie", "kurzbeschreibung", "nutzenversprechen", "zielgruppe", "url"],
+        "properties": {
+          "name": { "type": "string" },
+          "kategorie": { "type": ["string", "null"] },
+          "kurzbeschreibung": { "type": "string" },
+          "nutzenversprechen": { "type": ["string", "null"] },
+          "zielgruppe": { "type": ["string", "null"] },
+          "url": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Lokale Pfade nach Download, relativ zum Firmenordner. Wird von merge.js befüllt, nicht vom LLM.",
+      "required": ["logo", "favicon", "bilder", "screenshots", "fonts"],
+      "properties": {
+        "logo": { "type": "array", "items": { "type": "string" } },
+        "favicon": { "type": ["string", "null"] },
+        "bilder": { "type": "array", "items": { "$ref": "#/$defs/bild" } },
+        "screenshots": { "type": "array", "items": { "type": "string" } },
+        "fonts": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "$defs": {
+    "farbe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hex", "name", "verwendung"],
+      "properties": {
+        "hex": { "type": ["string", "null"], "description": "Format #rrggbb, kleingeschrieben; null wenn nicht bestimmbar" },
+        "name": { "type": ["string", "null"] },
+        "verwendung": { "type": ["string", "null"] }
+      }
+    },
+    "person": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "funktion", "email", "telefon", "quelle_url", "textbeleg"],
+      "properties": {
+        "name": { "type": "string" },
+        "funktion": { "type": ["string", "null"], "description": "z.B. Geschäftsführer, Inhaberin" },
+        "email": { "type": ["string", "null"], "description": "NUR wenn wörtlich auf der Website; niemals aus Namensmustern konstruieren" },
+        "telefon": { "type": ["string", "null"], "description": "NUR wenn wörtlich auf der Website" },
+        "quelle_url": { "type": ["string", "null"] },
+        "textbeleg": { "type": ["string", "null"], "description": "Wörtliches Zitat der Fundstelle, z.B. 'Geschäftsführer: Max Mustermann'" }
+      }
+    },
+    "beleg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aussage", "url", "zitat"],
+      "properties": {
+        "aussage": { "type": "string", "description": "Die belegte Aussage, z.B. 'Seit über 25 Jahren am Markt'" },
+        "url": { "type": ["string", "null"], "description": "URL der Seite, auf der der Beleg steht" },
+        "zitat": { "type": "string", "description": "Wörtliches Zitat von der Website" }
+      }
+    },
+    "bild": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pfad", "quelle_url", "quelle_seite", "alt_text", "breite", "hoehe"],
+      "properties": {
+        "pfad": { "type": "string" },
+        "quelle_url": { "type": ["string", "null"] },
+        "quelle_seite": { "type": ["string", "null"], "description": "URL der Seite, auf der das Bild gefunden wurde" },
+        "alt_text": { "type": ["string", "null"] },
+        "breite": { "type": ["integer", "null"] },
+        "hoehe": { "type": ["integer", "null"] }
+      }
+    }
+  }
+}

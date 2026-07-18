@@ -1,0 +1,29 @@
+{
+  "name": "ci-website-crawler",
+  "version": "2.0.0",
+  "description": "Extrahiert CI-Profile aus Firmenwebsites und erzeugt daraus ein Marketing-Starterpaket: Playwright-Crawl → Claude API (Structured Outputs) → ci-profile.json → Strategie → Contentplan/Posts → gerenderte Assets",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "crawl": "node --env-file-if-exists=.env crawl.js",
+    "extract": "node --env-file-if-exists=.env extract.js",
+    "merge": "node --env-file-if-exists=.env merge.js",
+    "profile": "node --env-file-if-exists=.env index.js",
+    "derive": "node --env-file-if-exists=.env derive.js",
+    "generate": "node --env-file-if-exists=.env generate.js",
+    "render": "node --env-file-if-exists=.env render.js",
+    "package": "node --env-file-if-exists=.env pipeline.js",
+    "start": "node --env-file-if-exists=.env leadmagnet.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.111.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "node-html-parser": "^9.0.0",
+    "node-vibrant": "^4.0.3",
+    "playwright": "^1.50.0",
+    "qrcode": "^1.5.4"
+  }
+}

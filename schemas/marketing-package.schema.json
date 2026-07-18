@@ -1,0 +1,291 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Marketing Starter Package",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["meta", "strategy", "content_plan", "social_posts", "business_cards", "seo", "flyer", "stationery", "qa"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["created_at", "company_name", "language", "generator_mode"],
+      "properties": {
+        "created_at": { "type": "string", "format": "date-time" },
+        "company_name": { "type": "string" },
+        "language": { "type": "string", "enum": ["de"] },
+        "generator_mode": { "type": "string", "enum": ["ai", "offline"] }
+      }
+    },
+    "strategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executive_summary", "primary_goal", "secondary_goals", "audience_hypotheses", "recommended_channels", "content_pillars", "conversion_path", "assumptions"],
+      "properties": {
+        "executive_summary": { "type": "string" },
+        "primary_goal": { "type": "string" },
+        "secondary_goals": { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+        "audience_hypotheses": { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+        "recommended_channels": {
+          "type": "array",
+          "minItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["channel", "priority", "role", "cadence_per_week"],
+            "properties": {
+              "channel": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
+              "priority": { "type": "integer", "minimum": 1, "maximum": 3 },
+              "role": { "type": "string" },
+              "cadence_per_week": { "type": "number", "minimum": 0.5, "maximum": 5 }
+            }
+          }
+        },
+        "content_pillars": {
+          "type": "array",
+          "minItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "name", "purpose", "example_topics"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "purpose": { "type": "string" },
+              "example_topics": { "type": "array", "items": { "type": "string" }, "minItems": 2 }
+            }
+          }
+        },
+        "conversion_path": { "type": "array", "items": { "type": "string" }, "minItems": 3 },
+        "assumptions": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+      }
+    },
+    "content_plan": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 18,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "date", "platform", "pillar_id", "objective", "format", "topic", "core_message", "cta", "source_refs", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "date": { "type": "string", "format": "date" },
+          "platform": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
+          "pillar_id": { "type": "string" },
+          "objective": { "type": "string" },
+          "format": { "type": "string" },
+          "topic": { "type": "string" },
+          "core_message": { "type": "string" },
+          "cta": { "type": "string" },
+          "source_refs": { "type": "array", "items": { "type": "string" }, "description": "URLs oder Produkt-/Seitenreferenzen, auf denen der Inhalt basiert" },
+          "status": { "type": "string", "enum": ["needs_review"] }
+        }
+      }
+    },
+    "social_posts": {
+      "type": "array",
+      "minItems": 9,
+      "maxItems": 9,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "platform", "pillar_id", "headline", "body", "cta", "hashtags", "visual", "source_refs", "risk_flags", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "platform": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
+          "pillar_id": { "type": "string" },
+          "headline": { "type": "string" },
+          "body": { "type": "string" },
+          "cta": { "type": "string" },
+          "hashtags": { "type": "array", "items": { "type": "string" }, "maxItems": 8 },
+          "visual": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["betonung", "layout", "colorway", "headline", "subline", "asset_path"],
+            "properties": {
+              "betonung": {
+                "type": "string",
+                "enum": ["bild", "aussage", "zahl", "zitat"],
+                "description": "Inhaltlicher Schwerpunkt des Posts (vom Modell) — Grundlage der Layoutwahl"
+              },
+              "layout": {
+                "type": "string",
+                "enum": ["photo-full", "photo-split", "photo-frame", "type-hero", "statement-quote", "accent-geometric", "logo-monogram"],
+                "description": "Archetyp des Motivs. Setzt lib/layout.js deterministisch nach dem Call — nicht vom Modell"
+              },
+              "colorway": {
+                "type": "string",
+                "enum": ["hell", "dunkel", "akzent"],
+                "description": "Farbwelt des Motivs. Setzt lib/layout.js deterministisch nach dem Call — nicht vom Modell"
+              },
+              "headline": { "type": "string", "description": "Kurz, max. ~8 Wörter — wird groß auf dem Motiv gerendert" },
+              "subline": { "type": "string", "description": "Max. ~15 Wörter" },
+              "asset_path": { "type": ["string", "null"], "description": "Lokaler Bild-Pfad aus der bereitgestellten Asset-Liste, sonst null" }
+            }
+          },
+          "source_refs": { "type": "array", "items": { "type": "string" } },
+          "risk_flags": { "type": "array", "items": { "type": "string" } },
+          "status": { "type": "string", "enum": ["needs_review"] }
+        }
+      }
+    },
+    "business_cards": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "person_name", "role", "company_name", "email", "phone", "address", "website", "template", "qr_target", "requires_confirmation"],
+        "properties": {
+          "id": { "type": "string" },
+          "person_name": { "type": "string" },
+          "role": { "type": "string" },
+          "company_name": { "type": "string" },
+          "email": { "type": ["string", "null"] },
+          "phone": { "type": ["string", "null"] },
+          "address": { "type": ["string", "null"] },
+          "website": { "type": "string" },
+          "template": { "type": "string" },
+          "qr_target": { "type": "string" },
+          "requires_confirmation": { "type": "boolean" }
+        }
+      }
+    },
+    "seo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "checks", "recommendations"],
+      "properties": {
+        "summary": { "type": "string", "description": "2-3 Sätze Gesamteinordnung, kundenverständlich" },
+        "checks": {
+          "type": "array",
+          "description": "Deterministische Scorecard aus lib/seo-audit.js — nicht vom LLM",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "status", "details"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "status": { "type": "string", "enum": ["ok", "teilweise", "fehlt"] },
+              "details": { "type": "string" }
+            }
+          }
+        },
+        "recommendations": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "priority", "category", "title", "description", "based_on"],
+            "properties": {
+              "id": { "type": "string" },
+              "priority": { "type": "string", "enum": ["hoch", "mittel", "niedrig"] },
+              "category": { "type": "string", "enum": ["seo", "geo"] },
+              "title": { "type": "string" },
+              "description": { "type": "string" },
+              "based_on": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Scorecard-Check-IDs, auf denen die Empfehlung basiert",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "flyer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["headline", "subline", "usps", "cta", "contact", "qr_target", "template"],
+      "properties": {
+        "headline": { "type": "string", "description": "Max. 8 Wörter" },
+        "subline": { "type": "string" },
+        "usps": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "text"],
+            "properties": {
+              "title": { "type": "string" },
+              "text": { "type": "string" }
+            }
+          }
+        },
+        "cta": { "type": "string" },
+        "contact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["company_name", "email", "phone", "address", "website"],
+          "properties": {
+            "company_name": { "type": "string" },
+            "email": { "type": ["string", "null"] },
+            "phone": { "type": ["string", "null"] },
+            "address": { "type": ["string", "null"] },
+            "website": { "type": "string" }
+          }
+        },
+        "qr_target": { "type": "string" },
+        "template": { "type": "string", "enum": ["flyer-a4-v1"] }
+      }
+    },
+    "stationery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["company_name", "website", "contact", "legal", "template"],
+      "properties": {
+        "company_name": { "type": "string" },
+        "website": { "type": "string" },
+        "contact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["email", "phone", "address"],
+          "properties": {
+            "email": { "type": ["string", "null"] },
+            "phone": { "type": ["string", "null"] },
+            "address": { "type": ["string", "null"] }
+          }
+        },
+        "legal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ust_id", "handelsregister", "registergericht"],
+          "properties": {
+            "ust_id": { "type": ["string", "null"] },
+            "handelsregister": { "type": ["string", "null"] },
+            "registergericht": { "type": ["string", "null"] }
+          }
+        },
+        "template": { "type": "string", "enum": ["stationery-a4-v1"] }
+      }
+    },
+    "qa": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "warnings", "checks"],
+      "properties": {
+        "status": { "type": "string", "enum": ["needs_review"] },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "passed", "details"],
+            "properties": {
+              "name": { "type": "string" },
+              "passed": { "type": "boolean" },
+              "details": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}
