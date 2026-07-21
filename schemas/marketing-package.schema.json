@@ -3,7 +3,7 @@
   "title": "Marketing Starter Package",
   "type": "object",
   "additionalProperties": false,
-  "required": ["meta", "strategy", "content_plan", "social_posts", "business_cards", "seo", "flyer", "stationery", "qa"],
+  "required": ["meta", "strategy", "content_plan", "social_posts", "business_cards", "seo", "flyer", "stationery", "pitch", "qa"],
   "properties": {
     "meta": {
       "type": "object",
@@ -200,10 +200,11 @@
     "flyer": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["headline", "subline", "usps", "cta", "contact", "qr_target", "template"],
+      "required": ["headline", "subline", "usps", "cta", "card_tagline", "contact", "qr_target", "template"],
       "properties": {
         "headline": { "type": "string", "description": "Max. 8 Wörter" },
         "subline": { "type": "string" },
+        "card_tagline": { "type": "string", "description": "2-5 Wörter Visitenkarten-Claim, gegründet in claim_slogan/kernbotschaften" },
         "usps": {
           "type": "array",
           "minItems": 3,
@@ -263,6 +264,143 @@
           }
         },
         "template": { "type": "string", "enum": ["stationery-a4-v1"] }
+      }
+    },
+    "pitch": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "LLM-Inhalte für das Pitch-Deck (Immersive-Markets-Absender). Alles Reproduzierbare (Daten, Frequenzen, Kapitel, Kontakt) entsteht deterministisch im Deck-Builder.",
+      "required": ["cover_subtitle", "audit_observations", "audit_conclusion", "swot", "goals", "channel_story", "channel_matrix", "summary"],
+      "properties": {
+        "cover_subtitle": { "type": "string", "description": "1 Satz Deckblatt-Lead" },
+        "audit_observations": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["area", "finding", "badge"],
+            "properties": {
+              "area": { "type": "string", "enum": ["marktposition", "kanaele", "social_media", "content"] },
+              "finding": { "type": "string", "description": "1-2 Sätze, gegründet auf Profil/Audit" },
+              "badge": { "type": "string", "description": "1-2 Wörter Kurzurteil, z.B. LÜCKE, SOLIDE" }
+            }
+          }
+        },
+        "audit_conclusion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text", "highlight"],
+          "properties": {
+            "text": { "type": "string" },
+            "highlight": { "type": "string", "description": "Wortgruppe aus text, wird mit Signal-Block hervorgehoben" }
+          }
+        },
+        "swot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["strengths", "weaknesses", "opportunities", "threats"],
+          "properties": {
+            "strengths": { "type": "array", "minItems": 3, "maxItems": 4, "items": { "type": "string" } },
+            "weaknesses": { "type": "array", "minItems": 3, "maxItems": 4, "items": { "type": "string" } },
+            "opportunities": { "type": "array", "minItems": 3, "maxItems": 4, "items": { "type": "string" } },
+            "threats": { "type": "array", "minItems": 3, "maxItems": 4, "items": { "type": "string" } }
+          }
+        },
+        "goals": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "description", "kpis"],
+            "properties": {
+              "title": { "type": "string" },
+              "description": { "type": "string" },
+              "kpis": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 3,
+                "description": "KPI-NAMEN (Steuerungsgrößen), KEINE Zahlenwerte",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        },
+        "channel_story": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["title", "text", "adaptations"],
+          "properties": {
+            "title": { "type": "string" },
+            "text": { "type": "string" },
+            "adaptations": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["channel", "format_label", "text"],
+                "properties": {
+                  "channel": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
+                  "format_label": { "type": "string" },
+                  "text": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "channel_matrix": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["channel", "audience", "goal", "formats", "cta", "kpi"],
+            "properties": {
+              "channel": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
+              "audience": { "type": "string" },
+              "goal": { "type": "string" },
+              "formats": { "type": "string" },
+              "cta": { "type": "string" },
+              "kpi": { "type": "string", "description": "Kennzahlen-Name, kein Zahlenwert" }
+            }
+          }
+        },
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["recommendations", "closing"],
+          "properties": {
+            "recommendations": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["title", "text"],
+                "properties": {
+                  "title": { "type": "string" },
+                  "text": { "type": "string" }
+                }
+              }
+            },
+            "closing": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["text", "highlight"],
+              "properties": {
+                "text": { "type": "string", "description": "Kurze Abschlussbotschaft" },
+                "highlight": { "type": "string", "description": "Wortgruppe aus text, Signal-Block" }
+              }
+            }
+          }
+        }
       }
     },
     "qa": {

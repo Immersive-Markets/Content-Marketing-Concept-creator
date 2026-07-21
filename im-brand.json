@@ -1,0 +1,18 @@
+{
+  "brand": {
+    "name": "Immersive Markets",
+    "monogram": "IM",
+    "claim": "Marketing, das sich rechnet",
+    "website": "immersive-markets.de",
+    "booking_url": "https://www.immersive-markets.de/gespraech-vereinbaren"
+  },
+  "person": {
+    "name": "Felix Binder",
+    "role": "Inhaber · Marketing & Design",
+    "email": "info@immersive-markets.de",
+    "phone": "+49 176 826 790 96",
+    "address": "Gartenstraße 3, 88276 Berg",
+    "linkedin": "linkedin.com/immersive-markets"
+  },
+  "process_steps": null
+}
