@@ -12,13 +12,24 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import QRCode from "qrcode";
 import { readJson, writeText, ensureDir, emptyDir, asArray } from "./lib/io.js";
 import { slugify, escapeHtml } from "./lib/text.js";
 import { layoutMeta } from "./lib/layout.js";
+import { channelCards, pillarCards, planRows, seoRows, seoRecs } from "./lib/content-sections.js";
 import { SOCIAL_LAYOUTS } from "./social-layouts.js";
+import { renderDeck } from "./deck.js";
+import { writeLanding } from "./landing.js";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+const IM_BRAND_DEFAULTS = {
+  brand: { name: "Immersive Markets", monogram: "IM", claim: "Marketing, das sich rechnet", website: "immersive-markets.de" },
+  person: { name: "Felix Binder", role: "Inhaber · Marketing & Design", email: "info@immersive-markets.de", phone: null, address: null, linkedin: null },
+  process_steps: null,
+};
 
 function mimeFor(file) {
   const ext = path.extname(file).toLowerCase();
@@ -123,7 +134,10 @@ function paletteFor(colorway, theme) {
   const accent =
     [...theme.accents, theme.secondary, theme.primary].find((hex) => contrast(hex, surface) >= 2.5)
     ?? (ink === "#ffffff" ? "#ffffff" : theme.primary);
-  return { surface, ink, accent, logoFilter: ink === "#ffffff" ? "brightness(0) invert(1)" : "brightness(0)" };
+  // Textfarbe, die AUF dem Akzent trägt (für CTA-Chips) — nicht identisch mit ink,
+  // das gegen die Fläche rechnet.
+  const ctaInk = inkOn(accent, theme.text);
+  return { surface, ink, accent, ctaInk, logoFilter: ink === "#ffffff" ? "brightness(0) invert(1)" : "brightness(0)" };
 }
 
 function logoMarkup(logo, alt, className = "logo") {
@@ -182,10 +196,10 @@ function businessCardFrontHtml(card, theme, logo) {
 </style></head><body><div class="card"><div class="accent"></div><div class="brand">${logoMarkup(logo, card.company_name)}</div><div class="person"><h1 class="name">${escapeHtml(card.person_name)}</h1><p class="role">${escapeHtml(card.role)}</p></div><div class="details"><div><span class="label">Telefon</span>${escapeHtml(card.phone || "Bitte ergänzen")}</div><div><span class="label">E-Mail</span>${escapeHtml(card.email || "Bitte ergänzen")}</div><div><span class="label">Adresse</span>${escapeHtml(card.address || "Bitte ergänzen")}</div><div><span class="label">Website</span>${escapeHtml(card.website)}</div></div></div></body></html>`;
 }
 
-function businessCardBackHtml(card, theme, logo, qrData) {
+function businessCardBackHtml(card, theme, logo, qrData, tagline) {
   return `<!doctype html><html><head><meta charset="utf-8">${theme.fontLinks}<style>
 *{box-sizing:border-box}html,body{margin:0;width:1050px;height:680px;overflow:hidden;font-family:${theme.bodyFont};background:${theme.primary};color:#fff}.card{width:1050px;height:680px;position:relative;padding:70px 78px;background:radial-gradient(circle at 80% 20%,${theme.secondary}99,transparent 36%),${theme.primary}}.logo{max-width:160px;max-height:120px;filter:brightness(0) invert(1)}.logo-text{font-size:34px;font-weight:800}.message{position:absolute;left:78px;bottom:90px;width:610px;font-family:${theme.headingFont};font-size:48px;line-height:1.08;letter-spacing:-.02em}.qr{position:absolute;right:75px;bottom:75px;width:210px;height:210px;background:#fff;border-radius:18px;padding:14px}.qr img{width:100%;height:100%}.note{position:absolute;right:75px;bottom:42px;width:210px;text-align:center;font-size:14px;opacity:.82}.accent{position:absolute;right:0;top:0;width:22px;height:680px;background:${theme.accent}}
-</style></head><body><div class="card"><div class="accent"></div>${logoMarkup(logo, card.company_name)}<div class="message">${escapeHtml(card.company_name)}<br><span style="color:${theme.accent}">Kompetenz sichtbar machen.</span></div><div class="qr"><img src="${qrData}" alt="QR-Code"></div><div class="note">Website öffnen</div></div></body></html>`;
+</style></head><body><div class="card"><div class="accent"></div>${logoMarkup(logo, card.company_name)}<div class="message">${escapeHtml(card.company_name)}<br><span style="color:${theme.accent}">${escapeHtml(tagline)}</span></div><div class="qr"><img src="${qrData}" alt="QR-Code"></div><div class="note">Website öffnen</div></div></body></html>`;
 }
 
 async function screenshotHtml(page, html, file, width, height) {
@@ -220,36 +234,54 @@ html,body{margin:0;width:210mm;height:297mm;overflow:hidden;font-family:${theme.
 ${css}</style></head><body>${body}</body></html>`;
 }
 
+/** Gemeinsamer Fuß (Kontakt + QR) für beide Flyer-Varianten. */
+function flyerFoot(contact, qrData) {
+  return `<div class="foot">
+<div class="block"><strong>${escapeHtml(contact.company_name)}</strong>${fill(contact.address)}</div>
+<div class="block"><strong>Kontakt</strong>${fill(contact.phone)}<br>${fill(contact.email)}<br>${escapeHtml(contact.website)}</div>
+<div><div class="qr"><img src="${qrData}" alt="QR-Code"></div><div class="qr-hint">Website öffnen</div></div>
+</div>`;
+}
+
+/**
+ * Gemeinsames Flyer-CSS. Der Bogen ist eine Flex-Spalte über die volle A4-Höhe;
+ * der Fuß liegt per `margin-top:auto` unten IM FLUSS — nicht mehr absolut. Damit
+ * kann der CTA-Block nicht mehr unter den Footer rutschen (früheres Artefakt
+ * unter der Aufzählung).
+ */
+function flyerCss(theme) {
+  return `
+.sheet{display:flex;flex-direction:column;width:210mm;height:297mm;overflow:hidden}
+.head{display:flex;justify-content:space-between;align-items:center;padding:14mm 16mm 8mm;flex:none}
+.logo{max-width:44mm;max-height:22mm;filter:${theme.logoOnLight}}.logo-text{font-size:22px;font-weight:800;color:${theme.primary}}
+.head .rule{flex:1;height:2.2mm;background:${theme.accent};margin-left:12mm;border-radius:2mm}
+.stage{background:${theme.primary};color:#fff;padding:15mm 16mm;position:relative;flex:none}
+.stage h1{font-family:${theme.headingFont};font-size:42px;line-height:1.08;letter-spacing:-.02em;margin:0 0 6mm;max-width:150mm}
+.stage p{font-size:18px;line-height:1.45;margin:0;max-width:150mm;opacity:.92}
+.stage .accent{position:absolute;left:0;top:0;bottom:0;width:5mm;background:${theme.accent}}
+.usps{padding:9mm 16mm 6mm;display:grid;gap:6mm;flex:none}
+.usp{display:grid;grid-template-columns:14mm 1fr;gap:5mm;align-items:start}
+.usp .num{width:11mm;height:11mm;border-radius:50%;background:${theme.accent};color:${theme.primary};font-weight:800;font-size:18px;display:flex;align-items:center;justify-content:center}
+.usp h3{font-family:${theme.headingFont};font-size:19px;margin:0 0 2mm;color:${theme.primary}}
+.usp p{font-size:14px;line-height:1.5;margin:0}
+.cta{margin:2mm 16mm 9mm;padding:6mm 10mm;background:${theme.background};border-left:5mm solid ${theme.accent};border-radius:3mm;font-family:${theme.headingFont};font-size:19px;color:${theme.primary};font-weight:700}
+.foot{margin-top:auto;background:${theme.primary};color:#fff;padding:9mm 16mm;display:flex;justify-content:space-between;align-items:center;gap:10mm;flex:none}
+.foot .block{font-size:13px;line-height:1.65}.foot strong{display:block;font-size:15px;margin-bottom:1.5mm}
+.foot .qr{width:26mm;height:26mm;background:#fff;border-radius:2.5mm;padding:1.8mm;flex:none}.foot .qr img{width:100%;height:100%}
+.foot .qr-hint{font-size:10.5px;text-align:center;opacity:.85;margin-top:1.5mm}`;
+}
+
 function flyerHtml(flyer, theme, logo, qrData) {
   const uspCards = flyer.usps.map((usp, i) => `
 <div class="usp"><span class="num">${i + 1}</span><div><h3>${escapeHtml(usp.title)}</h3><p>${escapeHtml(usp.text)}</p></div></div>`).join("");
   const contact = flyer.contact;
-  return a4Doc(theme, `
-.head{display:flex;justify-content:space-between;align-items:center;padding:14mm 16mm 10mm}
-.logo{max-width:44mm;max-height:22mm;filter:${theme.logoOnLight}}.logo-text{font-size:22px;font-weight:800;color:${theme.primary}}
-.head .rule{flex:1;height:2.2mm;background:${theme.accent};margin-left:12mm;border-radius:2mm}
-.stage{background:${theme.primary};color:#fff;padding:18mm 16mm;position:relative}
-.stage h1{font-family:${theme.headingFont};font-size:44px;line-height:1.08;letter-spacing:-.02em;margin:0 0 7mm;max-width:150mm}
-.stage p{font-size:19px;line-height:1.45;margin:0;max-width:150mm;opacity:.92}
-.stage .accent{position:absolute;left:0;top:0;bottom:0;width:5mm;background:${theme.accent}}
-.usps{padding:10mm 16mm;display:grid;gap:7mm}
-.usp{display:grid;grid-template-columns:14mm 1fr;gap:5mm;align-items:start}
-.usp .num{width:11mm;height:11mm;border-radius:50%;background:${theme.accent};color:${theme.primary};font-weight:800;font-size:18px;display:flex;align-items:center;justify-content:center}
-.usp h3{font-family:${theme.headingFont};font-size:20px;margin:0 0 2mm;color:${theme.primary}}
-.usp p{font-size:14.5px;line-height:1.5;margin:0}
-.cta{margin:0 16mm;padding:7mm 10mm;background:${theme.background};border-left:5mm solid ${theme.accent};border-radius:3mm;font-family:${theme.headingFont};font-size:20px;color:${theme.primary};font-weight:700}
-.foot{position:absolute;left:0;right:0;bottom:0;background:${theme.primary};color:#fff;padding:9mm 16mm;display:flex;justify-content:space-between;align-items:center;gap:10mm}
-.foot .block{font-size:13px;line-height:1.65}.foot strong{display:block;font-size:15px;margin-bottom:1.5mm}
-.foot .qr{width:26mm;height:26mm;background:#fff;border-radius:2.5mm;padding:1.8mm;flex:none}.foot .qr img{width:100%;height:100%}
-.foot .qr-hint{font-size:10.5px;text-align:center;opacity:.85;margin-top:1.5mm}`,
-    `<div class="head">${logoMarkup(logo, contact.company_name)}<div class="rule"></div></div>
+  return a4Doc(theme, flyerCss(theme),
+    `<div class="sheet">
+<div class="head">${logoMarkup(logo, contact.company_name)}<div class="rule"></div></div>
 <div class="stage"><div class="accent"></div><h1>${escapeHtml(flyer.headline)}</h1><p>${escapeHtml(flyer.subline)}</p></div>
 <div class="usps">${uspCards}</div>
 <div class="cta">${escapeHtml(flyer.cta)}</div>
-<div class="foot">
-<div class="block"><strong>${escapeHtml(contact.company_name)}</strong>${fill(contact.address)}</div>
-<div class="block"><strong>Kontakt</strong>${fill(contact.phone)}<br>${fill(contact.email)}<br>${escapeHtml(contact.website)}</div>
-<div><div class="qr"><img src="${qrData}" alt="QR-Code"></div><div class="qr-hint">Website öffnen</div></div>
+${flyerFoot(contact, qrData)}
 </div>`);
 }
 
@@ -329,30 +361,22 @@ td{padding:2.6mm 2mm;border-bottom:.2mm solid #e3e6ec}
 function reportHtml(input, pkg, renderedFiles, theme, logo) {
   const cardsByPerson = renderedFiles.cards.map((entry) => `<article class="asset"><img src="${escapeHtml(entry.front)}" alt="Visitenkarte ${escapeHtml(entry.person)}"><strong>${escapeHtml(entry.person)}</strong><span>Vorderseite</span></article>`).join("");
   const socials = renderedFiles.social.map((entry) => `<article class="asset"><img src="${escapeHtml(entry.file)}" alt="${escapeHtml(entry.id)}"><strong>${escapeHtml(entry.platform)} · ${escapeHtml(entry.headline)}</strong><span>${escapeHtml(entry.layout)} · ${escapeHtml(entry.colorway)}</span></article>`).join("");
-  const planRows = pkg.content_plan.map((item) => `<tr><td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.platform)}</td><td>${escapeHtml(item.topic)}</td><td>${escapeHtml(item.format)}</td><td>${escapeHtml(item.cta)}</td></tr>`).join("");
-  const channelCards = pkg.strategy.recommended_channels.map((item) => `<div class="metric"><span>Priorität ${item.priority}</span><strong>${escapeHtml(item.channel)}</strong><p>${escapeHtml(item.role)}</p></div>`).join("");
-  const pillarCards = pkg.strategy.content_pillars.map((pillar) => `<div class="pillar"><strong>${escapeHtml(pillar.name)}</strong><p>${escapeHtml(pillar.purpose)}</p></div>`).join("");
   // Nur Testläufe tragen ein Badge — echte Kundenausgaben bleiben unmarkiert.
   const modeBadge = pkg.meta.generator_mode === "offline" ? '<span class="badge">OFFLINE-TESTMODUS</span>' : "";
 
   // Neue Sektionen konditional: ältere Pakete ohne seo/flyer/stationery
-  // rendern weiterhin ohne diese Blöcke.
-  const statusLabel = { ok: "OK", teilweise: "Teilweise", fehlt: "Fehlt" };
-  const seoRows = asArray(pkg.seo?.checks).map((c) =>
-    `<tr><td>${escapeHtml(c.label)}</td><td><span class="pill pill-${escapeHtml(c.status)}">${escapeHtml(statusLabel[c.status] || c.status)}</span></td><td>${escapeHtml(c.details)}</td></tr>`
-  ).join("");
-  const seoRecs = asArray(pkg.seo?.recommendations).map((r) =>
-    `<div class="pillar"><div class="rec-head"><span class="pill pill-prio-${escapeHtml(r.priority)}">Priorität ${escapeHtml(r.priority)}</span><span class="tag">${r.category === "geo" ? "KI-Sichtbarkeit" : "SEO"}</span></div><strong>${escapeHtml(r.title)}</strong><p>${escapeHtml(r.description)}</p></div>`
-  ).join("");
-  const seoSection = pkg.seo ? `<section class="container"><h2>SEO &amp; KI-Sichtbarkeit (GEO)</h2><p class="lead">${escapeHtml(pkg.seo.summary)}</p><div class="table-wrap"><table><thead><tr><th>Check</th><th>Status</th><th>Befund</th></tr></thead><tbody>${seoRows}</tbody></table></div><h3>Empfehlungen</h3><div class="grid">${seoRecs}</div></section>` : "";
+  // rendern weiterhin ohne diese Blöcke. Fragmente aus lib/content-sections.js.
+  const seoSection = pkg.seo ? `<section class="container"><h2>SEO &amp; KI-Sichtbarkeit (GEO)</h2><p class="lead">${escapeHtml(pkg.seo.summary)}</p><div class="table-wrap"><table><thead><tr><th>Check</th><th>Status</th><th>Befund</th></tr></thead><tbody>${seoRows(pkg)}</tbody></table></div><h3>Empfehlungen</h3><div class="grid">${seoRecs(pkg)}</div></section>` : "";
 
   const flyerSection = renderedFiles.flyer ? `<section class="container"><h2>Flyer</h2><div class="asset-grid"><article class="asset"><img src="${escapeHtml(renderedFiles.flyer.preview)}" alt="Flyer ${escapeHtml(input.company.short_name)}"><strong>${escapeHtml(pkg.flyer.headline)}</strong><span>A4 · druckfähig</span><a class="dl" href="${escapeHtml(renderedFiles.flyer.pdf)}" download>PDF herunterladen</a></article></div></section>` : "";
 
   const printSection = renderedFiles.print ? `<section class="container"><h2>Briefbogen &amp; Rechnungsvorlage</h2><div class="asset-grid"><article class="asset"><img src="${escapeHtml(renderedFiles.print.briefbogen.preview)}" alt="Briefbogen"><strong>Briefbogen</strong><span>A4 · druckfähig</span><a class="dl" href="${escapeHtml(renderedFiles.print.briefbogen.pdf)}" download>PDF herunterladen</a></article><article class="asset"><img src="${escapeHtml(renderedFiles.print.rechnung.preview)}" alt="Rechnungsvorlage"><strong>Rechnungsvorlage</strong><span>A4 · Muster mit Platzhaltern</span><a class="dl" href="${escapeHtml(renderedFiles.print.rechnung.pdf)}" download>PDF herunterladen</a></article></div></section>` : "";
 
+  const deckSection = renderedFiles.deck ? `<section class="container"><h2>Pitch-Deck</h2><div class="notice"><strong>Marketingkonzept ${escapeHtml(input.company.short_name)}</strong><p>${renderedFiles.deck.slides} Folien im Immersive-Markets-Layout — als interaktive Präsentation und als PDF.</p><a class="dl" href="${escapeHtml(renderedFiles.deck.html)}">Deck öffnen</a> <a class="dl" href="${escapeHtml(renderedFiles.deck.pdf)}" download>PDF herunterladen</a></div></section>` : "";
+
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Marketing Starter Kit – ${escapeHtml(input.company.short_name)}</title>${theme.fontLinks}<style>
 :root{--primary:${theme.primary};--secondary:${theme.secondary};--accent:${theme.accent};--bg:${theme.background};--text:${theme.text}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:${theme.bodyFont};line-height:1.5}h1,h2,h3{font-family:${theme.headingFont}}.hero{background:var(--primary);color:#fff;padding:72px max(24px,calc((100vw - 1180px)/2));display:grid;grid-template-columns:1fr auto;gap:50px;align-items:center}.hero img{max-width:130px;max-height:90px;filter:brightness(0) invert(1)}.hero h1{font-size:54px;line-height:1.05;margin:20px 0}.hero p{font-size:22px;max-width:760px}.badge{display:inline-block;background:var(--accent);color:var(--primary);padding:9px 14px;border-radius:999px;font-weight:800}.container{max-width:1180px;margin:auto;padding:55px 24px}h2{font-size:36px;margin:0 0 24px}h3{font-size:25px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}.metric,.pillar,.notice{background:#fff;border-radius:22px;padding:25px;box-shadow:0 10px 35px #00145012}.metric span{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--secondary)}.metric strong{display:block;font-size:29px;text-transform:capitalize;margin:5px 0}.pillar strong{font-size:21px}.asset-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}.asset{background:#fff;border-radius:22px;padding:14px;box-shadow:0 10px 35px #00145012}.asset img{display:block;width:100%;border-radius:15px;margin-bottom:12px}.asset strong,.asset span{display:block}.asset span{font-size:13px;color:#667296;margin-top:4px}.table-wrap{overflow:auto;background:#fff;border-radius:22px;padding:18px;box-shadow:0 10px 35px #00145012}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:13px;border-bottom:1px solid #e5e7ee;vertical-align:top}th{color:var(--secondary);font-size:13px;text-transform:uppercase;letter-spacing:.06em}.notice{border-left:8px solid var(--accent)}footer{background:var(--primary);color:#fff;padding:35px;text-align:center}.lead{font-size:19px;max-width:900px;margin:0 0 24px}.pill{display:inline-block;padding:4px 12px;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap}.pill-ok{background:#e3f6ec;color:#12804a}.pill-teilweise{background:#fdf0dd;color:#a8560a}.pill-fehlt{background:#fde4e4;color:#b02020}.pill-prio-hoch{background:#fde4e4;color:#b02020}.pill-prio-mittel{background:#fdf0dd;color:#a8560a}.pill-prio-niedrig{background:#e8ecf5;color:#42506e}.rec-head{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}.tag{font-size:12px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;color:var(--secondary)}h3{margin:34px 0 18px}.dl{display:inline-block;margin-top:10px;padding:9px 16px;background:var(--primary);color:#fff;border-radius:10px;text-decoration:none;font-weight:700;font-size:14px}@media(max-width:850px){.grid,.asset-grid{grid-template-columns:1fr}.hero{grid-template-columns:1fr}.hero h1{font-size:40px}}
-</style></head><body><header class="hero"><div>${modeBadge}<h1>Marketing Starter Kit<br>${escapeHtml(input.company.short_name)}</h1><p>${escapeHtml(pkg.strategy.executive_summary)}</p></div>${logo ? `<img src="${logo}" alt="${escapeHtml(input.company.name)}">` : ""}</header><main><section class="container"><h2>Empfohlene Kanalstrategie</h2><div class="grid">${channelCards}</div></section><section class="container"><h2>Content-Schwerpunkte</h2><div class="grid">${pillarCards}</div></section><section class="container"><h2>4-Wochen-Contentplan</h2><div class="table-wrap"><table><thead><tr><th>Datum</th><th>Kanal</th><th>Thema</th><th>Format</th><th>CTA</th></tr></thead><tbody>${planRows}</tbody></table></div></section>${seoSection}<section class="container"><h2>Social-Media-Motive</h2><div class="asset-grid">${socials}</div></section><section class="container"><h2>Visitenkarten-Entwürfe</h2><div class="asset-grid">${cardsByPerson || '<div class="notice">Keine Person im Impressum sicher erkannt.</div>'}</div></section>${flyerSection}${printSection}</main><footer>Marketing Starter Kit · ${escapeHtml(input.company.name)}</footer></body></html>`;
+</style></head><body><header class="hero"><div>${modeBadge}<h1>Marketing Starter Kit<br>${escapeHtml(input.company.short_name)}</h1><p>${escapeHtml(pkg.strategy.executive_summary)}</p></div>${logo ? `<img src="${logo}" alt="${escapeHtml(input.company.name)}">` : ""}</header><main><section class="container"><h2>Empfohlene Kanalstrategie</h2><div class="grid">${channelCards(pkg)}</div></section><section class="container"><h2>Content-Schwerpunkte</h2><div class="grid">${pillarCards(pkg)}</div></section><section class="container"><h2>4-Wochen-Contentplan</h2><div class="table-wrap"><table><thead><tr><th>Datum</th><th>Kanal</th><th>Thema</th><th>Format</th><th>CTA</th></tr></thead><tbody>${planRows(pkg)}</tbody></table></div></section>${seoSection}<section class="container"><h2>Social-Media-Motive</h2><div class="asset-grid">${socials}</div></section><section class="container"><h2>Visitenkarten-Entwürfe</h2><div class="asset-grid">${cardsByPerson || '<div class="notice">Keine Person im Impressum sicher erkannt.</div>'}</div></section>${flyerSection}${printSection}${deckSection}</main><footer>Marketing Starter Kit · ${escapeHtml(input.company.name)}</footer></body></html>`;
 }
 
 // ── Orchestrierung ───────────────────────────────────────────────────────
@@ -403,11 +427,13 @@ export async function renderPackage(outDir) {
       });
     }
 
+    // Tagline aus Call C; alte Pakete fallen auf Claim bzw. den früheren Fixtext zurück.
+    const cardTagline = pkg.flyer?.card_tagline || profile.firma?.claim_slogan || "Kompetenz sichtbar machen.";
     for (const card of pkg.business_cards) {
       const base = slugify(card.person_name);
       const qrData = await QRCode.toDataURL(card.qr_target, { margin: 1, width: 420, errorCorrectionLevel: "M" });
       await screenshotHtml(page, businessCardFrontHtml(card, theme, logo), path.join(cardDir, `${base}-front.png`), 1050, 680);
-      await screenshotHtml(page, businessCardBackHtml(card, theme, logo, qrData), path.join(cardDir, `${base}-back.png`), 1050, 680);
+      await screenshotHtml(page, businessCardBackHtml(card, theme, logo, qrData, cardTagline), path.join(cardDir, `${base}-back.png`), 1050, 680);
       renderedFiles.cards.push({ person: card.person_name, front: `business-cards/${base}-front.png`, back: `business-cards/${base}-back.png` });
     }
 
@@ -435,6 +461,18 @@ export async function renderPackage(outDir) {
         rechnung: { pdf: "print/rechnung-vorlage-a4.pdf", preview: "print/rechnung-preview.png" },
       };
     }
+
+    // Pitch-Deck (IM-Absender-Branding). Guard: ältere Pakete ohne pitch
+    // rendern weiterhin ohne Deck.
+    if (pkg.pitch) {
+      const imBrand = readJson(path.join(here, "im-brand.json"), IM_BRAND_DEFAULTS);
+      const missingIm = ["phone", "address", "linkedin"].filter((key) => !imBrand.person?.[key]);
+      if (missingIm.length) {
+        console.log(`  ℹ im-brand.json: ${missingIm.join(", ")} noch nicht ausgefüllt – Kontaktfolie zeigt Platzhalter.`);
+      }
+      const auditMeta = readJson(path.join(outDir, "strategy", "seo-audit.json"), null)?.meta ?? null;
+      renderedFiles.deck = await renderDeck(outDir, page, { pkg, profile, input, theme, imBrand, logo, auditMeta });
+    }
   } finally {
     await page.close();
     await browser.close();
@@ -443,10 +481,19 @@ export async function renderPackage(outDir) {
   const reportFile = path.join(renderedDir, "marketing-starter-kit.html");
   writeText(reportFile, reportHtml(input, pkg, renderedFiles, theme, logo));
   writeText(path.join(renderedDir, "render-manifest.json"), `${JSON.stringify(renderedFiles, null, 2)}\n`);
+
+  // Landingpage als letzter Schritt — reines Packaging der Render-Ausgaben.
+  if (pkg.flyer) {
+    const imBrand = readJson(path.join(here, "im-brand.json"), IM_BRAND_DEFAULTS);
+    renderedFiles.landing = await writeLanding(outDir, { pkg, input, imBrand, logoFile: input.asset_selection.logo }, renderedFiles);
+    console.log(`  ➜ Landing-Ordner: ${path.join(outDir, "landing")} (upload-fertig; Deck-Embed braucht gehostetes Netz)`);
+  }
+
   console.log(`✔ Rendering abgeschlossen: ${reportFile}`);
   const extras = [
     renderedFiles.flyer ? "Flyer (PDF + Vorschau)" : null,
     renderedFiles.print ? "Briefbogen + Rechnungsvorlage (PDF + Vorschau)" : null,
+    renderedFiles.deck ? `Pitch-Deck (${renderedFiles.deck.slides} Folien, HTML + PDF)` : null,
   ].filter(Boolean);
   console.log(
     `  ${renderedFiles.social.length} Social-Motive, ${renderedFiles.cards.length * 2} Visitenkarten-Seiten` +

@@ -21,6 +21,7 @@
     "@anthropic-ai/sdk": "^0.111.0",
     "ajv": "^8.17.1",
     "ajv-formats": "^3.0.1",
+    "archiver": "^7.0.1",
     "node-html-parser": "^9.0.0",
     "node-vibrant": "^4.0.3",
     "playwright": "^1.50.0",

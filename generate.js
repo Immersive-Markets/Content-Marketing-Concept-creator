@@ -290,6 +290,9 @@ Regeln für flyer:
 - "headline": max. 8 Wörter, prägnant, keine Werbefloskel-Häufung.
 - "usps": GENAU 3 Einträge — title kurz (2-5 Wörter), text 1-2 Sätze.
 - "cta": eine konkrete Handlungsaufforderung (Kontakt, Beratung, Website).
+- "card_tagline": 2-5 Wörter für die Visitenkarten-Rückseite — die Essenz der
+  Marke als kurzer Claim (Basis: claim_slogan, kernbotschaften, Tonalität).
+  Kein Punkt-Feuerwerk, keine Anführungszeichen, wird groß gerendert.
 - Tonalität: ${input.guardrails.tone.join(", ") || "professionell, klar"}. ${input.guardrails.claims_policy}`;
 
   const content = `<ci_profil>
@@ -311,6 +314,94 @@ ${JSON.stringify(strategy, null, 2)}
 Erstelle seo und flyer.`;
 
   return structuredCall({ system, content, schema: seoFlyerRequestSchema(), maxTokens: 8_000 });
+}
+
+/**
+ * Social-Präsenz aus dem Profil: die Extraktion sammelt nur Links, die auf der
+ * Website stehen. Alles-null heißt also "über die Website nicht auffindbar" —
+ * genau der Audit-Befund, den das Pitch-Deck braucht.
+ */
+export function detectSocialPresence(profile) {
+  const social = profile.firma?.kontakt?.social ?? {};
+  const profiles = Object.fromEntries(Object.entries(social).filter(([, url]) => url));
+  const found = Object.keys(profiles);
+  const noneFound = found.length === 0;
+  return {
+    profiles,
+    none_found: noneFound,
+    finding: noneFound
+      ? "Keine Social-Media-Profile (LinkedIn, Instagram, Facebook, YouTube, Xing, TikTok) über die Website auffindbar."
+      : `Über die Website verlinkte Profile: ${found.join(", ")}.`,
+  };
+}
+
+const pitchRequestSchema = () => subSchema(["pitch"]);
+
+async function generatePitch(profile, input, audit, strategy) {
+  const social = detectSocialPresence(profile);
+  const system = `${SYSTEM_BASE}
+
+Aufgabe: Erstelle "pitch" — die Inhalte für ein Pitch-Deck, mit dem die
+Marketing-Agentur Immersive Markets dem Unternehmen dieses Konzept
+präsentiert. Perspektive: Die Agentur spricht ÜBER den Kunden und MIT dem
+Kunden ("Sie"-Anrede). Sprache: prägnant, direkt, keine Floskeln.
+
+Grounding-Regeln:
+- SWOT strengths: NUR aus facts, belege, usps, produkte — jede Stärke muss
+  sich auf Website-Inhalte zurückführen lassen.
+- SWOT weaknesses und audit_observations: NUR aus <seo_audit> und
+  <social_praesenz>. KEINE erfundenen internen Schwächen (Budget, Personal,
+  Prozesse — davon wissen wir nichts).
+- SWOT opportunities/threats: Markt-Hypothesen erlaubt, aber als solche
+  formuliert ("kann", "Potenzial", "Risiko, dass") — keine Zahlen.
+- goals[].kpis: AUSSCHLIESSLICH Kennzahlen-NAMEN (z.B. "Follower-Wachstum",
+  "Profilbesuche"), NIEMALS Zielwerte, Prozentzahlen oder Ist-Daten.
+- audit_observations: genau 4, je eine pro area (marktposition, kanaele,
+  social_media, content); badge 1-2 Wörter in Versalien-tauglicher Form
+  (z.B. "SOLIDE", "LÜCKE", "AUSBAUFÄHIG").
+- audit_conclusion.highlight und summary.closing.highlight müssen WÖRTLICH
+  im jeweiligen text vorkommen (werden farblich hervorgehoben).
+- channel_matrix: je Kanal aus channel_scores/Strategie ableiten; kpi ist
+  ein Kennzahlen-Name.
+
+Pflicht-Stückzahlen (Foliengrid ist fix, exakt einhalten):
+- swot: JEDER Quadrant (strengths, weaknesses, opportunities, threats)
+  GENAU 3 bis 4 Einträge. Wenn die Faktenlage dünn ist, formuliere
+  zusätzliche Markt-Hypothesen als solche — niemals weniger als 3.
+- goals: GENAU 4, je GENAU 2-3 kpis.
+- channel_story.adaptations: GENAU 3, je eine pro Kanal.
+- channel_matrix: GENAU 3 Einträge (linkedin, instagram, facebook).
+- summary.recommendations: GENAU 4.
+
+Längen (fixes 16:9-Folienlayout, NICHT überschreiten):
+- swot-Einträge: max. 12 Wörter. audit_observations.finding: max. 25 Wörter.
+- goals.description: max. 20 Wörter. summary.recommendations.text: max. 25 Wörter.
+- channel_story.text: max. 45 Wörter, adaptations.text: max. 20 Wörter.
+- cover_subtitle: max. 20 Wörter. closing.text: max. 12 Wörter.`;
+
+  const content = `<ci_profil>
+${JSON.stringify(compactProfile(profile), null, 2)}
+</ci_profil>
+
+<marketing_input>
+${JSON.stringify({ company: input.company, facts: input.facts, guardrails: input.guardrails, channel_scores: input.channel_scores }, null, 2)}
+</marketing_input>
+
+<strategie>
+${JSON.stringify(strategy, null, 2)}
+</strategie>
+
+<seo_audit>
+${JSON.stringify(compactAudit(audit), null, 2)}
+</seo_audit>
+
+<social_praesenz>
+${JSON.stringify(social, null, 2)}
+</social_praesenz>
+
+Erstelle pitch.`;
+
+  return structuredCall({ system, content, schema: pitchRequestSchema(), maxTokens: 12_000 });
 }
 
 // ── Offline-Testmodus (deterministisch, klar markiert) ──────────────────
@@ -427,9 +518,72 @@ function offlinePackage(profile, input, audit) {
       };
     }),
     cta: "Jetzt Kontakt aufnehmen.",
+    card_tagline: "[OFFLINE] Kompetenz sichtbar machen.",
   };
 
-  return { strategy, content_plan, social_posts, seo, flyer };
+  // Pitch-Fixture aus echten Inputs — testet das komplette Deck-Rendering
+  // (SWOT-Karten, Matrix, Signal-Blöcke) ohne API.
+  const social = detectSocialPresence(profile);
+  const nichtOk = audit.scorecard.filter((c) => c.status !== "ok").map((c) => c.label);
+  const swotPad = (arr, fallbacks) => {
+    const items = arr.slice(0, 4);
+    for (const f of fallbacks) { if (items.length >= 3) break; items.push(f); }
+    return items;
+  };
+  const usps = asArray(profile.firma?.usps).map((u) => `[OFFLINE-TESTTEXT] ${firstSentence(u, 60)}`);
+  const pitch = {
+    cover_subtitle: `[OFFLINE-TESTTEXT] Ein Social-Media- und Content-Konzept für ${company}.`,
+    audit_observations: [
+      { area: "marktposition", finding: `[OFFLINE-TESTTEXT] ${firstSentence(input.company.description, 100) || company}`, badge: "SOLIDE" },
+      { area: "kanaele", finding: `[OFFLINE-TESTTEXT] Primärkanal laut Scoring: ${input.channel_scores[0].channel}.`, badge: "POTENZIAL" },
+      { area: "social_media", finding: `[OFFLINE-TESTTEXT] ${social.finding}`, badge: social.none_found ? "LÜCKE" : "VORHANDEN" },
+      { area: "content", finding: `[OFFLINE-TESTTEXT] ${nichtOk.length} von ${audit.scorecard.length} Audit-Checks zeigen Verbesserungspotenzial.`, badge: nichtOk.length ? "AUSBAUFÄHIG" : "SOLIDE" },
+    ],
+    audit_conclusion: {
+      text: "[OFFLINE-TESTTEXT] Die Lücke ist nicht Können, sondern Sichtbarkeit.",
+      highlight: "Sichtbarkeit",
+    },
+    swot: {
+      strengths: swotPad(usps, ["[OFFLINE-TESTTEXT] Etabliertes Leistungsangebot", "[OFFLINE-TESTTEXT] Klare Zielgruppe", "[OFFLINE-TESTTEXT] Fachliche Substanz"]),
+      weaknesses: swotPad(nichtOk.map((l) => `[OFFLINE-TESTTEXT] ${l} verbesserungswürdig`), ["[OFFLINE-TESTTEXT] Social-Präsenz kaum auffindbar", "[OFFLINE-TESTTEXT] Wenig Antwortformate für KI-Suchen", "[OFFLINE-TESTTEXT] Content-Frequenz unklar"]),
+      opportunities: ["[OFFLINE-TESTTEXT] Sichtbarkeit bei Entscheidern kann wachsen", "[OFFLINE-TESTTEXT] Potenzial für Arbeitgebermarke", "[OFFLINE-TESTTEXT] KI-Suchen als neuer Kanal"],
+      threats: ["[OFFLINE-TESTTEXT] Risiko, dass Wettbewerber sichtbarer werden", "[OFFLINE-TESTTEXT] Fachkräftemangel erschwert Recruiting", "[OFFLINE-TESTTEXT] Plattform-Algorithmen ändern sich"],
+    },
+    goals: [
+      { title: "[OFFLINE] Sichtbarkeit", description: "[OFFLINE-TESTTEXT] Präsenz auf dem Leitkanal aufbauen.", kpis: ["Follower-Wachstum", "Impressionen"] },
+      { title: "[OFFLINE] Vertrauen", description: "[OFFLINE-TESTTEXT] Fachautorität über Inhalte belegen.", kpis: ["Interaktionsrate", "Verweildauer"] },
+      { title: "[OFFLINE] Anfragen", description: "[OFFLINE-TESTTEXT] Qualifizierte Kontakte vorbereiten.", kpis: ["Profilbesuche", "Website-Klicks"] },
+      { title: "[OFFLINE] Arbeitgebermarke", description: "[OFFLINE-TESTTEXT] Team und Kultur zeigen.", kpis: ["Bewerbungsbezogene Zugriffe", "Beitragsreichweite"] },
+    ],
+    channel_story: {
+      title: "[OFFLINE-TESTTEXT] Ein Inhalt, drei Kanäle",
+      text: "[OFFLINE-TESTTEXT] Jedes Thema wird einmal erarbeitet und je Kanal neu zugeschnitten statt kopiert.",
+      adaptations: ["linkedin", "instagram", "facebook"].map((channel) => ({
+        channel,
+        format_label: channel === "linkedin" ? "Fachbeitrag" : channel === "instagram" ? "Visual Story" : "Community-Post",
+        text: `[OFFLINE-TESTTEXT] Zuschnitt für ${channel} gemäß Kanalrolle.`,
+      })),
+    },
+    channel_matrix: input.channel_scores.slice(0, 3).map((cs) => ({
+      channel: cs.channel,
+      audience: `[OFFLINE-TESTTEXT] ${input.company.target_group}`,
+      goal: `[OFFLINE-TESTTEXT] ${cs.role}`,
+      formats: "[OFFLINE-TESTTEXT] Beitrag mit Visual",
+      cta: "Mehr erfahren",
+      kpi: "Interaktionsrate",
+    })),
+    summary: {
+      recommendations: [
+        { title: "[OFFLINE] Leitkanal starten", text: `[OFFLINE-TESTTEXT] Mit ${input.channel_scores[0].channel} beginnen.` },
+        { title: "[OFFLINE] Contentplan umsetzen", text: "[OFFLINE-TESTTEXT] Die ersten 4 Wochen wie geplant ausspielen." },
+        { title: "[OFFLINE] SEO-Basis heben", text: "[OFFLINE-TESTTEXT] Die Audit-Befunde priorisiert abarbeiten." },
+        { title: "[OFFLINE] Wirkung messen", text: "[OFFLINE-TESTTEXT] Kennzahlen monatlich gemeinsam prüfen." },
+      ],
+      closing: { text: "[OFFLINE-TESTTEXT] Nicht lauter. Nur sichtbar.", highlight: "sichtbar" },
+    },
+  };
+
+  return { strategy, content_plan, social_posts, seo, flyer, pitch };
 }
 
 // ── Deterministische Bausteine ───────────────────────────────────────────
@@ -487,6 +641,7 @@ function buildFlyer(llmFlyer, input) {
     subline: llmFlyer.subline,
     usps: llmFlyer.usps,
     cta: llmFlyer.cta,
+    card_tagline: llmFlyer.card_tagline,
     contact: {
       company_name: input.company.name,
       email: input.company.contact.email,
@@ -614,6 +769,31 @@ function buildQa(input, profile, parts, layoutStats, audit) {
     `${asArray(parts.flyer?.usps).length} USP(s) geliefert.`
   );
 
+  const taglineWords = (parts.flyer?.card_tagline || "")
+    .replace(/^\[OFFLINE\]\s*/, "")
+    .split(/\s+/)
+    .filter(Boolean).length;
+  check(
+    "Visitenkarten-Tagline 2-5 Wörter",
+    taglineWords >= 2 && taglineWords <= 5,
+    `${taglineWords} Wörter: "${parts.flyer?.card_tagline || ""}"`
+  );
+
+  const pitch = parts.pitch;
+  const highlightOk = (block) => Boolean(block?.text?.includes(block?.highlight));
+  check(
+    "Pitch-Highlights wörtlich im Text",
+    highlightOk(pitch?.audit_conclusion) && highlightOk(pitch?.summary?.closing),
+    "audit_conclusion und summary.closing geprüft (Renderer lässt Hervorhebung sonst weg)."
+  );
+
+  const kpiDigits = asArray(pitch?.goals).flatMap((g) => g.kpis).filter((k) => /\d/.test(k));
+  check(
+    "Keine Zahlenwerte in Ziel-KPIs",
+    kpiDigits.length === 0,
+    kpiDigits.length ? `Ziffern gefunden in: ${kpiDigits.join(" | ")}` : "Alle KPIs sind reine Kennzahlen-Namen."
+  );
+
   const warnings = [
     "Strategische Ziele und Zielgruppenprioritäten wurden aus öffentlichen Website-Inhalten abgeleitet und müssen vom Unternehmen bestätigt werden.",
     "Alle Texte und Motive sind Entwürfe (Status needs_review) und benötigen vor Veröffentlichung eine fachliche Freigabe.",
@@ -635,6 +815,11 @@ function buildQa(input, profile, parts, layoutStats, audit) {
       `Bildzuordnung für ${layoutStats.rotated} Motiv(e) automatisch verteilt (Systemvorgabe aus dem Bildbestand, ` +
       "kein inhaltlicher Bezug zwischen Bild und Aussage geprüft)."
     );
+  }
+  const socialGap = detectSocialPresence(profile).none_found;
+  const pitchBlob = JSON.stringify([pitch?.swot?.weaknesses, pitch?.audit_observations]).toLowerCase();
+  if (socialGap && !pitchBlob.includes("social")) {
+    warnings.push("Social-Media-Lücke erkannt, taucht aber weder in SWOT-Schwächen noch Audit-Beobachtungen auf – Pitch prüfen.");
   }
   const legal = input.company.legal ?? {};
   const missingLegal = [
@@ -674,11 +859,12 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
     console.log("▶ Erzeuge Marketingpaket im OFFLINE-Testmodus (deterministisch, ohne API)");
     parts = offlinePackage(profile, input, audit);
   } else {
-    console.log(`▶ Erzeuge Marketingpaket mit ${MODEL} (Structured Outputs, 3 Calls)`);
+    console.log(`▶ Erzeuge Marketingpaket mit ${MODEL} (Structured Outputs, 4 Calls)`);
     const startDate = nextMonday();
     const validateStrategyPart = compilePartValidator(subSchema(["strategy", "content_plan"]));
     const validatePostsPart = compilePartValidator(postsRequestSchema());
     const validateSeoFlyerPart = compilePartValidator(seoFlyerRequestSchema());
+    const validatePitchPart = compilePartValidator(pitchRequestSchema());
 
     const strategyPart = await validatedCall(
       "Strategie + Contentplan",
@@ -687,19 +873,25 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
     );
     console.log(`  ✓ Strategie + ${strategyPart.content_plan.length} Plan-Einträge`);
 
-    // Call B und C brauchen beide nur die Strategie — parallel.
-    const [postsPart, seoFlyerPart] = await Promise.all([
+    // Call B, C und D brauchen alle nur die Strategie — parallel.
+    const [postsPart, seoFlyerPart, pitchPart] = await Promise.all([
       validatedCall("Social Posts", () => generatePosts(profile, input, strategyPart.strategy), validatePostsPart),
       validatedCall(
         "SEO + Flyer",
         () => generateSeoAndFlyer(profile, input, audit, strategyPart.strategy),
         validateSeoFlyerPart
       ),
+      validatedCall(
+        "Pitch-Inhalte",
+        () => generatePitch(profile, input, audit, strategyPart.strategy),
+        validatePitchPart
+      ),
     ]);
     console.log(`  ✓ ${postsPart.social_posts.length} Social Posts`);
     console.log(`  ✓ SEO-Einordnung (${seoFlyerPart.seo.recommendations.length} Empfehlungen) + Flyer-Texte`);
+    console.log(`  ✓ Pitch-Inhalte (SWOT, ${pitchPart.pitch.goals.length} Ziele, Kanal-Matrix)`);
 
-    parts = { ...strategyPart, ...postsPart, ...seoFlyerPart };
+    parts = { ...strategyPart, ...postsPart, ...seoFlyerPart, ...pitchPart };
   }
 
   // Layout, Colorway und Bildverteilung deterministisch — in beiden Modi über
@@ -724,6 +916,7 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
     seo: buildSeo(parts.seo, audit),
     flyer: buildFlyer(parts.flyer, input),
     stationery: buildStationery(input),
+    pitch: parts.pitch,
     qa: buildQa(input, profile, parts, layoutStats, audit),
   };
 
@@ -737,6 +930,7 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
   writeJson(path.join(outDir, "design", "business-cards.json"), result.business_cards);
   writeJson(path.join(outDir, "design", "flyer.json"), result.flyer);
   writeJson(path.join(outDir, "design", "stationery.json"), result.stationery);
+  writeJson(path.join(outDir, "strategy", "pitch.json"), result.pitch);
   writeJson(path.join(outDir, "qa", "qa-report.json"), result.qa);
   console.log(`✔ Marketingpaket erstellt: ${path.join(outDir, "marketing-package.json")} (Modus: ${result.meta.generator_mode})`);
   return result;
