@@ -1,7 +1,12 @@
 .env
 node_modules/
-output/
-.env
 .DS_Store
-Präsentations Template/
+
+# Ergebnisse und Sicherungen — das Repo enthält nur das Werkzeug
+output/
 output-backup-vor-p0/
+
+# Arbeitsmaterial, keine Quelldateien
+Präsentations Template/
+MASSNAHMENPAKET.md
+Website.code-workspace
