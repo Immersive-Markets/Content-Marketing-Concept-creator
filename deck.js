@@ -17,6 +17,20 @@ import { buildDeckSections, deckHelmet } from "./deck-slides.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const RUNTIME_DIR = path.join(here, "deck-runtime");
+const PLATFORM_LOGO_DIR = path.join(here, "assets", "platform-logos");
+
+/** Die drei Kanal-Logos als SVG-data-URIs — einmal geladen, in beiden Deck-Varianten inline. */
+function loadPlatformLogos() {
+  const logos = {};
+  for (const platform of ["linkedin", "instagram", "facebook"]) {
+    const file = path.join(PLATFORM_LOGO_DIR, `${platform}.svg`);
+    if (fs.existsSync(file)) {
+      const svg = fs.readFileSync(file, "utf8");
+      logos[platform] = `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
+    }
+  }
+  return logos;
+}
 
 export function buildDeckHtml(ctx) {
   const sections = buildDeckSections(ctx);
@@ -113,8 +127,9 @@ export async function renderDeck(outDir, page, baseCtx) {
     return fs.existsSync(file) ? `data:image/png;base64,${fs.readFileSync(file).toString("base64")}` : "";
   };
 
-  const ctxRelative = { ...baseCtx, auditMeta, imQr, images: { socialSrc: (post) => `assets/social/${post.id}.png` } };
-  const ctxInline = { ...baseCtx, auditMeta, imQr, images: { socialSrc: pngDataUri } };
+  const platformLogos = loadPlatformLogos();
+  const ctxRelative = { ...baseCtx, auditMeta, imQr, platformLogos, images: { socialSrc: (post) => `assets/social/${post.id}.png` } };
+  const ctxInline = { ...baseCtx, auditMeta, imQr, platformLogos, images: { socialSrc: pngDataUri } };
 
   const htmlFile = path.join(deckDir, `marketingkonzept-${slug}.html`);
   writeText(htmlFile, buildDeckHtml(ctxRelative));

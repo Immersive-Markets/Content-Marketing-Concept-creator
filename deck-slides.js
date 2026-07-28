@@ -10,7 +10,7 @@
  * Reine String-Builder ohne I/O — deck.js kümmert sich um Dateien und PDF.
  */
 
-import { escapeHtml } from "./lib/text.js";
+import { escapeHtml, PLATFORM_LABEL } from "./lib/text.js";
 import { formatDayShort, isoWeek, formatDateDe } from "./lib/dates.js";
 
 // ── Immersive-Markets-Designsystem (fix, kein Kunden-CI) ─────────────────
@@ -28,13 +28,23 @@ export const IM = {
   noteGrey: "#7d7a6d",
 };
 
-const PLATFORM_LABEL = { linkedin: "LinkedIn", instagram: "Instagram", facebook: "Facebook" };
-// Pill-Farben je Kanal (aus den Contentplan-Zeilen des Templates).
-const PLATFORM_PILL = {
-  linkedin: `background:var(--lime);color:var(--ink)`,
-  instagram: `background:var(--moss);color:var(--bone)`,
-  facebook: `background:var(--ink);color:var(--bone)`,
-};
+/**
+ * Kanal-Logo als <img> aus ctx.platformLogos (SVG-data-URI, von deck.js gesetzt).
+ * Ersetzt die ausgeschriebenen Plattformnamen als Beschriftung. Fällt auf den
+ * Textnamen zurück, falls das Logo mal fehlt (alte Deck-Aufrufe ohne Logos).
+ */
+function platformLogo(ctx, platform, { size = 30 } = {}) {
+  const src = ctx.platformLogos?.[platform];
+  const label = PLATFORM_LABEL[platform] || platform;
+  if (!src) return `<span style="font-family:var(--fx);font-weight:800">${escapeHtml(label)}</span>`;
+  return `<img src="${src}" alt="${escapeHtml(label)}" width="${size}" height="${size}" style="display:block;width:${size}px;height:${size}px">`;
+}
+
+/** Logo + Name nebeneinander — für lehrende Header (Kanal-Matrix, Mockups). */
+function platformTag(ctx, platform, { size = 30, color = "inherit", gap = 12 } = {}) {
+  const label = PLATFORM_LABEL[platform] || platform;
+  return `<span style="display:inline-flex;align-items:center;gap:${gap}px;color:${color}">${platformLogo(ctx, platform, { size })}<span style="font-family:var(--fx);font-weight:800">${escapeHtml(label)}</span></span>`;
+}
 // Akzent-Zyklus für Karten-Reihen (Pillars, SWOT, Ablauf).
 const ACCENTS = ["var(--lime)", "var(--moss)", "var(--ink)", "#8a8d76", "#c9cbbe"];
 
@@ -134,7 +144,7 @@ export function buildChapters(ctx) {
     { kicker: "KANALSTRATEGIE", tocTitle: "Kanalstrategie", tocDesc: "LinkedIn, Instagram & Facebook im Zusammenspiel", title: "Drei Kanäle,<br>klare Rollen", lead: "LinkedIn, Instagram und Facebook — jeder mit eigener Aufgabe, Zielgruppe und Tonalität, aber einer gemeinsamen Story." },
     { kicker: "CONTENTSCHWERPUNKTE", tocTitle: "Contentschwerpunkte", tocDesc: `${pillarWord} Content-Pillars als System`, title: `${pillarWord} Content-<br>Pillars`, lead: "Ein System aus Themensäulen — damit jeder Beitrag ein Ziel hat und die Marke über Zeit ein klares Profil bekommt." },
     { kicker: "VIER-WOCHEN-CONTENTPLAN", tocTitle: "Vier-Wochen-Contentplan", tocDesc: "Konkreter Redaktionsplan über 4 Wochen", title: "Vom Plan<br>zum Beitrag", lead: "Ein konkreter Redaktionsplan über vier Wochen — mit realistischer Frequenz, Formatmix und ausgewogenen Contentschwerpunkten." },
-    { kicker: "SOCIAL-MEDIA-BEISPIELE", tocTitle: "Social-Media-Beispiele", tocDesc: "Neun generierte Beispielposts als Mockups", title: "Neun Posts,<br>kein Copy-Paste", lead: `Drei Beiträge je Kanal — kanalgerecht in Tonalität, Format und CTA. Anschließend drei davon als Mockup im ${short}-Branding.` },
+    { kicker: "SOCIAL-MEDIA-BEISPIELE", tocTitle: "Social-Media-Beispiele", tocDesc: "Zwölf generierte Creatives im 4-Wochen-Kalender", title: "Zwölf Posts,<br>kein Copy-Paste", lead: `Vier Beiträge je Kanal — kanalgerecht in Tonalität, Format und CTA, als fertige KI-Motive im 4-Wochen-Kalender. Anschließend drei davon als Mockup im ${short}-Branding.` },
     { kicker: "NÄCHSTE SCHRITTE", tocTitle: "Nächste Schritte", tocDesc: "Zusammenfassung & Ablauf der Zusammenarbeit", title: "Von der Idee<br>zur Umsetzung", lead: "Was wir empfehlen — und wie eine Zusammenarbeit konkret abläuft, Schritt für Schritt." },
     { kicker: "KONTAKT", tocTitle: "Kontakt", tocDesc: "Visitenkarte & nächste Schritte", title: "", lead: "" },
   ];
@@ -324,7 +334,7 @@ function channelMatrixSlide(ctx) {
     const badge = i === 0
       ? `<div style="display:inline-block;font-family:var(--fm);font-size:17px;letter-spacing:.1em;background:var(--lime);color:var(--ink);padding:3px 9px;margin-top:8px;font-weight:600">LEITKANAL</div>`
       : `<div style="display:inline-block;font-family:var(--fm);font-size:17px;letter-spacing:.1em;color:${IM.greyOnInk};padding:3px 0;margin-top:8px">PRIORITÄT ${ch.priority}</div>`;
-    return `      <div style="background:var(--ink);color:var(--bone);padding:20px 24px;border-left:1px solid #333"><div style="font-family:var(--fx);font-weight:800;font-size:30px">${PLATFORM_LABEL[ch.channel]}</div>${badge}</div>`;
+    return `      <div style="background:var(--ink);color:var(--bone);padding:20px 24px;border-left:1px solid #333"><div style="font-family:var(--fx);font-weight:800;font-size:30px;display:flex;align-items:center;gap:12px">${platformLogo(ctx, ch.channel, { size: 34 })}${PLATFORM_LABEL[ch.channel]}</div>${badge}</div>`;
   }).join("\n");
   const row = (label, values, bold = false) => {
     const cells = values.map((value, i) =>
@@ -355,7 +365,7 @@ function channelInterplaySlide(ctx) {
   const bars = ["var(--lime)", "var(--moss)", "var(--ink)"];
   const rows = story.adaptations.map((adaptation, i) => `        <div style="display:flex;align-items:stretch;gap:22px">
           <div style="width:12px;background:${bars[i % bars.length]}"></div>
-          <div style="flex:1;background:#fff;border:1px solid var(--line);padding:22px 28px"><div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-family:var(--fx);font-weight:700;font-size:25px;text-transform:uppercase">${PLATFORM_LABEL[adaptation.channel]}</div><div style="font-family:var(--fm);font-size:18px;color:${IM.greyLabel}">${esc(adaptation.format_label.toUpperCase())}</div></div><p style="font-size:23px;color:#444;line-height:1.35;margin-top:8px">${esc(adaptation.text)}</p></div>
+          <div style="flex:1;background:#fff;border:1px solid var(--line);padding:22px 28px"><div style="display:flex;justify-content:space-between;align-items:center"><div style="display:flex;align-items:center;gap:12px;font-family:var(--fx);font-weight:700;font-size:25px">${platformLogo(ctx, adaptation.channel, { size: 30 })}<span style="text-transform:uppercase">${PLATFORM_LABEL[adaptation.channel]}</span></div><div style="font-family:var(--fm);font-size:18px;color:${IM.greyLabel}">${esc(adaptation.format_label.toUpperCase())}</div></div><p style="font-size:23px;color:#444;line-height:1.35;margin-top:8px">${esc(adaptation.text)}</p></div>
         </div>`).join("\n");
   return slide("Kanal-Zusammenspiel", "Wichtigstes Effizienz-Argument: nicht dreimal Arbeit, sondern einmal produzieren und kanalgerecht adaptieren.",
     BONE_SLIDE,
@@ -457,7 +467,7 @@ function planSlide(ctx, half) {
     const kw = isoWeek(items[0].date);
     const range = `${formatDateDe(items[0].date).slice(0, 6)}–${formatDateDe(items[items.length - 1].date)}`;
     const bar = `      <div style="background:var(--ink);color:var(--lime);font-family:var(--fm);font-size:18px;letter-spacing:.12em;padding:8px 16px${blockIndex ? ";margin-top:10px" : ""}">WOCHE ${idx + 1} · KW ${kw} · ${range}</div>`;
-    const rows = items.map((item) => `      <div style="display:grid;grid-template-columns:150px 150px 1fr 230px 200px;align-items:center;font-size:21px;border-bottom:1px solid var(--line);padding:13px 0"><div style="font-family:var(--fm);font-size:18px">${formatDayShort(item.date)}</div><div><span style="font-family:var(--fm);font-size:16px;letter-spacing:.08em;${PLATFORM_PILL[item.platform]};padding:4px 9px;font-weight:600">${PLATFORM_LABEL[item.platform].toUpperCase()}</span></div><div style="padding-right:16px;color:#333">${esc(item.topic)}</div><div style="color:#555">${esc(item.format)}</div><div style="color:#555;font-size:19px">${esc(item.cta)}</div></div>`).join("\n");
+    const rows = items.map((item) => `      <div style="display:grid;grid-template-columns:150px 150px 1fr 230px 200px;align-items:center;font-size:21px;border-bottom:1px solid var(--line);padding:13px 0"><div style="font-family:var(--fm);font-size:18px">${formatDayShort(item.date)}</div><div style="display:flex;align-items:center">${platformLogo(ctx, item.platform, { size: 30 })}</div><div style="padding-right:16px;color:#333">${esc(item.topic)}</div><div style="color:#555">${esc(item.format)}</div><div style="color:#555;font-size:19px">${esc(item.cta)}</div></div>`).join("\n");
     return `${bar}\n${rows}`;
   }).join("\n");
   return slide(`Contentplan W${half === 0 ? "1–2" : "3–4"}`, "Nicht jede Zeile vorlesen. Zeigen: jeder Kanal trägt seine Rolle, Datum, Format und CTA sind bewusst variiert.",
@@ -469,29 +479,48 @@ ${blocks}
     </div>`);
 }
 
-function examplesGridSlide(ctx) {
+/**
+ * 4-Wochen-Kalender: die zwölf fertigen Creatives auf ihren Terminen — nur die
+ * Motive, kein Fließtext. Echtes Wochenraster (Mo–Fr × 4 Wochen); jeder Post
+ * sitzt in seiner Wochentagsspalte, verankert über sein date.
+ */
+const WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr"];
+
+function calendarSlide(ctx) {
   const { pkg } = ctx;
-  const pillarName = (id) => pkg.strategy.content_pillars.find((p) => p.id === id)?.name || id;
-  const rowMeta = { linkedin: "var(--ink)", instagram: "var(--moss)", facebook: "#8a8d76" };
-  // Ein-Zeilen-Clamp per CSS statt Wort-Abschnitt (firstWords) — der ganze Text
-  // bleibt lesbar, nur zu lange Zeilen enden mit Ellipse; kein hartes "(…)".
-  const clampLine = (lines) => `display:-webkit-box;-webkit-line-clamp:${lines};-webkit-box-orient:vertical;overflow:hidden`;
-  const rows = ["linkedin", "instagram", "facebook"].map((platform) => {
-    const posts = pkg.social_posts.filter((p) => p.platform === platform).slice(0, 3);
-    const labelCell = `      <div style="display:flex;align-items:center;justify-content:center;background:${rowMeta[platform]};border-radius:4px"><span style="font-family:var(--fx);font-weight:800;font-size:22px;color:${platform === "linkedin" ? "var(--lime)" : "var(--bone)"};writing-mode:vertical-rl;transform:rotate(180deg);letter-spacing:.1em;text-transform:uppercase">${PLATFORM_LABEL[platform]}</span></div>`;
-    // Festes quadratisches Thumbnail (Quelle ist quadratisch → object-fit:cover
-    // beschneidet nichts), vertikal zentriert. Feste Breite hält die Grid-Rows
-    // stabil. Text per Line-Clamp statt firstWords („(…)").
-    const cells = posts.map((post) => `      <div style="background:#fff;border:1px solid var(--line);border-radius:4px;display:flex;align-items:center;gap:0;overflow:hidden">
-        <div style="width:206px;flex:none;align-self:stretch;background:#f4f2ec url('${ctx.images.socialSrc(post)}') center/cover no-repeat;border-right:1px solid var(--line)"></div>
-        <div style="padding:18px 22px;display:flex;flex-direction:column;justify-content:center;min-width:0;flex:1"><div style="font-family:var(--fm);font-size:15px;letter-spacing:.06em;color:${IM.greyLabel};text-transform:uppercase;${clampLine(1)}">${esc(pillarName(post.pillar_id))}</div><div style="font-family:var(--fx);font-weight:700;font-size:21px;line-height:1.14;margin-top:10px;${clampLine(3)}">${esc(post.visual.headline)}</div><div style="font-family:var(--fm);font-size:15px;color:#555;border-top:1px solid var(--line);padding-top:10px;margin-top:12px;text-transform:uppercase;${clampLine(1)}">${esc(post.cta)}</div></div>
-      </div>`).join("\n");
-    return `${labelCell}\n${cells}`;
+  const weeks = groupPlanByWeek(pkg.social_posts).slice(0, 4);
+  const dayCol = (iso) => {
+    const wd = new Date(`${iso}T00:00:00Z`).getUTCDay(); // 0=So..6=Sa
+    return Math.min(Math.max(wd - 1, 0), 4); // Mo→0 … Fr→4, Wochenende an den Rand
+  };
+  const cardInner = (post) => `<div style="position:relative;width:158px;height:158px;border:1px solid var(--line);border-radius:8px;background:#f4f2ec url('${ctx.images.socialSrc(post)}') center/cover no-repeat;overflow:hidden;box-shadow:0 6px 18px #00000012">
+        <div style="position:absolute;top:8px;left:8px;background:#fff;border-radius:7px;padding:5px;box-shadow:0 2px 8px #00000026;display:flex">${platformLogo(ctx, post.platform, { size: 24 })}</div>
+        <div style="position:absolute;bottom:0;left:0;right:0;background:linear-gradient(transparent,#000000a6);color:#fff;font-family:var(--fm);font-size:14px;letter-spacing:.04em;padding:14px 10px 7px">${esc(formatDateDe(post.date))}</div>
+      </div>`;
+
+  const headerRow = `      <div style="display:grid;grid-template-columns:150px repeat(5,1fr);gap:16px;padding-bottom:12px">
+        <div></div>
+        ${WEEKDAYS.map((d) => `<div style="font-family:var(--fm);font-size:18px;letter-spacing:.14em;color:var(--moss);text-align:center">${d.toUpperCase()}</div>`).join("\n        ")}
+      </div>`;
+
+  const rows = weeks.map(({ idx, items }) => {
+    const kw = isoWeek(items[0].date);
+    const byCol = new Array(5).fill(null);
+    for (const post of items) byCol[dayCol(post.date)] = post; // ein Slot je Tag
+    const cells = byCol.map((post) =>
+      `        <div style="display:flex;justify-content:center;align-items:center;min-height:158px">${post ? cardInner(post) : ""}</div>`
+    ).join("\n");
+    return `      <div style="display:grid;grid-template-columns:150px repeat(5,1fr);gap:16px;align-items:center;border-top:1px solid var(--line);padding:14px 0">
+        <div style="display:flex;flex-direction:column;gap:6px"><div style="font-family:var(--fx);font-weight:800;font-size:25px">WOCHE ${idx + 1}</div><div style="font-family:var(--fm);font-size:16px;letter-spacing:.1em;color:${IM.greyLabel}">KW ${kw}</div></div>
+${cells}
+      </div>`;
   }).join("\n");
-  return slide("9 Beispiele (3×3)", "Zeilen = Kanäle, Spalten = drei Beispiele — alle Motive sind bereits im Kunden-CI generiert. Auf Formatvielfalt und kanaltypische Tonalität hinweisen.",
+
+  return slide("4-Wochen-Kalender", "Zwölf fertige Creatives auf ihren Terminen — der greifbare Beweis, dass aus dem Plan echte Motive werden. Auf die kanaltypische Bildsprache je Logo hinweisen.",
     BONE_SLIDE,
-    `${contentHeader("06 · SOCIAL-MEDIA-BEISPIELE", "3 × 3 ÜBERSICHT", "Neun Beiträge im Überblick", 26)}
-    <div style="flex:1;display:grid;grid-template-columns:120px 1fr 1fr 1fr;grid-template-rows:1fr 1fr 1fr;gap:18px">
+    `${contentHeader("06 · SOCIAL-MEDIA-BEISPIELE", "4-WOCHEN-KALENDER", "Zwölf Motive, ein Fahrplan", 20)}
+    <div style="flex:1;display:flex;flex-direction:column;justify-content:flex-start">
+${headerRow}
 ${rows}
     </div>`);
 }
@@ -585,9 +614,12 @@ function mockupSlide(ctx, platform, mockupIndex) {
       </div>`;
   }
 
+  // Kanal-Logo als plastische Marke, rechts neben dem Titel (statt ausgeschriebenem Namen im Titel).
+  const logoBadge = `    <div style="position:absolute;top:calc(var(--py) + 40px);right:var(--px);display:flex;align-items:center;gap:14px"><span style="font-family:var(--fm);font-size:18px;letter-spacing:.16em;color:${IM.greyLabel}">${esc(PLATFORM_LABEL[platform].toUpperCase())}</span>${platformLogo(ctx, platform, { size: 60 })}</div>`;
   return slide(`Mockup · ${PLATFORM_LABEL[platform]}`, `Mockup ${mockupIndex} im ${short}-Branding. Rechts der Bauplan: Pillar, Hook, Motiv, CTA — so bekommt die Redaktion alles an die Hand.`,
     BONE_SLIDE,
-    `${contentHeader("06 · SOCIAL-MEDIA-BEISPIELE", `MOCKUP ${mockupIndex} · ${PLATFORM_LABEL[platform].toUpperCase()}`, `${PLATFORM_LABEL[platform]} · ${firstWords(pillarName, 3)}`, 26)}
+    `${logoBadge}
+${contentHeader("06 · SOCIAL-MEDIA-BEISPIELE", `MOCKUP ${mockupIndex}`, `${firstWords(pillarName, 4)}`, 26)}
     <div style="flex:1;display:grid;grid-template-columns:${columns};gap:56px;align-items:center">
 ${frame}
 ${mockupSidebar(ctx, post)}
@@ -780,7 +812,7 @@ export function buildDeckSections(ctx) {
     planSlide(ctx, 0),
     planSlide(ctx, 1),
     dividerSlide(ctx, 5, chapters),
-    examplesGridSlide(ctx),
+    calendarSlide(ctx),
     mockupSlide(ctx, "linkedin", 1),
     mockupSlide(ctx, "instagram", 2),
     mockupSlide(ctx, "facebook", 3),

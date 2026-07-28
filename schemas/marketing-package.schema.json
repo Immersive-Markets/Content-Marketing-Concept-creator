@@ -84,14 +84,15 @@
     },
     "social_posts": {
       "type": "array",
-      "minItems": 9,
-      "maxItems": 9,
+      "minItems": 12,
+      "maxItems": 12,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "platform", "pillar_id", "headline", "body", "cta", "hashtags", "visual", "source_refs", "risk_flags", "status"],
+        "required": ["id", "date", "platform", "pillar_id", "headline", "body", "cta", "hashtags", "visual", "source_refs", "risk_flags", "status"],
         "properties": {
           "id": { "type": "string" },
+          "date": { "type": "string", "format": "date", "description": "Termin aus dem zugehörigen content_plan-Eintrag — verankert den Post im 4-Wochen-Kalender" },
           "platform": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
           "pillar_id": { "type": "string" },
           "headline": { "type": "string" },
@@ -101,22 +102,31 @@
           "visual": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["betonung", "layout", "colorway", "headline", "subline", "asset_path"],
+            "required": ["betonung", "template", "layout", "colorway", "headline", "subline", "asset_path"],
             "properties": {
               "betonung": {
                 "type": "string",
                 "enum": ["bild", "aussage", "zahl", "zitat"],
-                "description": "Inhaltlicher Schwerpunkt des Posts (vom Modell) — Grundlage der Layoutwahl"
+                "description": "Inhaltlicher Schwerpunkt des Posts (vom Modell) — Grundlage der Template-/Layoutwahl"
+              },
+              "template": {
+                "type": "string",
+                "enum": [
+                  "photo-hero-lowerthird", "photo-duotone-frame", "photo-side-panel", "photo-quote-overlay",
+                  "type-statement-bold", "type-big-number", "type-question-hook", "type-list-teaser",
+                  "quote-card", "product-spotlight", "brand-monogram", "editorial-magazine"
+                ],
+                "description": "KI-Bild-Vorlage (reproduzierbares Layout). Setzt lib/social-image-templates.js deterministisch nach dem Call — nicht vom Modell"
               },
               "layout": {
                 "type": "string",
                 "enum": ["photo-full", "photo-split", "photo-frame", "type-hero", "statement-quote", "accent-geometric", "logo-monogram"],
-                "description": "Archetyp des Motivs. Setzt lib/layout.js deterministisch nach dem Call — nicht vom Modell"
+                "description": "HTML-Fallback-Archetyp des Motivs. Setzt lib/layout.js deterministisch nach dem Call — nicht vom Modell"
               },
               "colorway": {
                 "type": "string",
                 "enum": ["hell", "dunkel", "akzent"],
-                "description": "Farbwelt des Motivs. Setzt lib/layout.js deterministisch nach dem Call — nicht vom Modell"
+                "description": "Farbwelt des HTML-Fallbacks. Setzt lib/layout.js deterministisch nach dem Call — nicht vom Modell"
               },
               "headline": { "type": "string", "description": "Kurz, max. ~8 Wörter — wird groß auf dem Motiv gerendert" },
               "subline": { "type": "string", "description": "Max. ~15 Wörter" },

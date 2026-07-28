@@ -13,7 +13,8 @@ import { renderPackage } from "./render.js";
 export async function runPackagePipeline(outDir, { offline = false } = {}) {
   deriveMarketingInput(outDir);
   await generateMarketingPackage(outDir, { offline });
-  return renderPackage(outDir);
+  // Offline = deterministischer Testlauf ohne API: auch die Bilder per HTML.
+  return renderPackage(outDir, offline ? { aiImages: false } : {});
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -24,13 +24,13 @@ derive.js  (deterministisch, kein LLM)                 ── Stufe 4
      Kanal-Scores, Content-Pillars → strategy/marketing-input.json
 
 generate.js (Claude API, 2 Calls mit Structured Outputs) ── Stufe 5
-  ├─ Call A: Strategie + 12er-Contentplan
-  ├─ Call B: 9 Social Posts (3x LinkedIn / Instagram / Facebook, plattformspezifisch)
+  ├─ Call A: Strategie + 12er-Contentplan (4x je Kanal)
+  ├─ Call B: 12 Social Posts (4x LinkedIn / Instagram / Facebook) — einer je Contentplan-Eintrag, mit Datum
   └─ deterministisch: Visitenkarten-Daten + QA-Report (needs_review)
 
-render.js (Playwright)                                 ── Stufe 6
-  └─ 9 Social-Motive (1080x1080 PNG), Visitenkarten (Vorder-/Rückseite mit QR),
-     HTML-Report — Farben & Fonts aus dem CI-Profil
+render.js (Playwright + OpenRouter)                    ── Stufe 6
+  └─ 12 Social-Motive (1080x1080 PNG, KI-generiert mit HTML-Fallback), Visitenkarten
+     (Vorder-/Rückseite mit QR), Pitch-Deck (inkl. 4-Wochen-Kalender), HTML-Report
 ```
 
 ## Setup
@@ -44,6 +44,9 @@ API-Key in die Datei `.env` im Projektordner eintragen (Vorlage liegt bereits da
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
+# Optional: KI-Bildgenerierung der Social-Motive (OpenRouter Image API).
+# Ohne Key rendert die Pipeline die Motive über den HTML-Fallback.
+OPENROUTER_API_KEY=sk-or-...
 ```
 
 Die `.env` steht in `.gitignore` und landet nicht in git. Alternativ funktioniert ein aktives `ant auth login`-Profil ohne Key (das SDK löst Credentials automatisch auf).
@@ -100,7 +103,7 @@ output/{firmen-slug}/
     marketing-strategy.json
   content/
     content-plan.json        ← 12 Einträge / 4 Wochen
-    social-posts.json        ← 9 Posts, status: needs_review
+    social-posts.json        ← 12 Posts (4x je Kanal, mit Datum), status: needs_review
   design/
     business-cards.json      ← je erkannter Person (nur belegte Kontaktdaten)
   qa/
@@ -142,6 +145,8 @@ output/{firmen-slug}/
 |---|---|---|
 | `ANTHROPIC_API_KEY` | – | API-Key (Pflicht, sofern kein `ant`-Profil aktiv) |
 | `ANTHROPIC_MODEL` | `claude-sonnet-5` | Modell für alle Extraction-/Generate-Calls |
+| `OPENROUTER_API_KEY` | – | KI-Bildgenerierung der Social-Motive (optional; ohne Key HTML-Fallback) |
+| `OPENROUTER_IMAGE_MODEL` | `google/gemini-2.5-flash-image` | Bildmodell für die Social-Creatives (OpenRouter Image API) |
 
 ## Hinweise
 
