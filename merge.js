@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createValidator } from "./lib/validate.js";
+import { checkProfileQuality, formatQualityReport } from "./lib/quality-gate.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -60,10 +61,13 @@ export async function merge(outDir) {
     firma: {
       rechtsangaben: { ust_id: null, handelsregister: null, registergericht: null },
       ...firma.firma,
+      personen: (firma.firma?.personen ?? []).filter((p) => p?.name),
     },
     visual_identity: visual.visual_identity,
     verbal_identity: verbal.verbal_identity,
-    produkte: produkte.produkte ?? [],
+    // Einträge ohne Namen sind unbrauchbar und würden — da "name" hier ein
+    // Pflicht-String ist — nur die Schema-Validierung sprengen.
+    produkte: (produkte.produkte ?? []).filter((p) => p?.name),
     assets: {
       logo: [...(assets.logo || []), ...(assets.favicon ? [assets.favicon] : [])],
       favicon: assets.favicon ?? null,
@@ -88,6 +92,21 @@ export async function merge(outDir) {
       "Extraktion prüfen/wiederholen (kein automatischer Reparatur-Call mehr)."
     );
   }
+
+  // Struktur stimmt — jetzt der Inhalt. Ein Profil aus lauter Nullwerten ist
+  // schema-valide, aber als Leadmagnet-Basis wertlos.
+  const quality = checkProfileQuality(profile);
+  const report = formatQualityReport(quality);
+  if (!quality.ok) {
+    fs.writeFileSync(path.join(outDir, "ci-profile.invalid.json"), JSON.stringify(profile, null, 2));
+    console.error("✗ Qualitätsprüfung fehlgeschlagen:");
+    console.error(report);
+    throw new Error(
+      "ci-profile.invalid.json geschrieben – Profil ist strukturell valide, aber inhaltlich leer. " +
+      "Crawl/Extraktion nachbessern (siehe Diagnose oben)."
+    );
+  }
+  if (report) console.warn(report);
 
   const outFile = path.join(outDir, "ci-profile.json");
   fs.writeFileSync(outFile, JSON.stringify(profile, null, 2));

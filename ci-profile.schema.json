@@ -38,11 +38,11 @@
         "usps", "personen", "belege", "kontakt", "rechtsangaben"
       ],
       "properties": {
-        "name": { "type": "string" },
+        "name": { "type": ["string", "null"], "description": "null nur, wenn auf der Website nicht auffindbar — wird von der Qualitätsprüfung abgefangen" },
         "rechtsform": { "type": ["string", "null"] },
         "claim_slogan": { "type": ["string", "null"] },
         "branche": { "type": ["string", "null"] },
-        "kurzbeschreibung": { "type": "string", "description": "2-3 Sätze, faktisch" },
+        "kurzbeschreibung": { "type": ["string", "null"], "description": "2-3 Sätze, faktisch" },
         "standort": { "type": ["string", "null"] },
         "gruendungsjahr": { "type": ["integer", "null"] },
         "mitarbeiterzahl_hinweis": { "type": ["string", "null"] },

@@ -113,15 +113,34 @@ async function autoScrollForLazyImages(page) {
   await page.waitForTimeout(400);
 }
 
+/**
+ * Sichtbaren Seitentext lesen.
+ *
+ * WICHTIG: Die Extraktion läuft auf dem LIVE-DOM, nicht auf einem Klon.
+ * `innerText` eines abgekoppelten Klons hat kein Layout und verhält sich wie
+ * `textContent` — ausgeblendete Elemente (Cookie-Banner, geschlossene Menüs,
+ * Sprachumschalter) landen dann trotz `display:none` im Text und fressen das
+ * Zeichenbudget der Extraktions-Calls auf. Die Seite wird nach dem Auslesen
+ * ohnehin verlassen, das Entfernen der Noise-Knoten ist daher unkritisch.
+ */
 async function extractPageText(page) {
-  return page.evaluate(() => {
-    const clone = document.body.cloneNode(true);
-    clone.querySelectorAll("script, style, noscript, svg, iframe").forEach((el) => el.remove());
-    return (clone.innerText || "")
+  return page.evaluate((hideCss) => {
+    document.querySelectorAll("script, style, noscript, svg, iframe").forEach((el) => el.remove());
+    // Consent-Container hart entfernen: manche CMPs rendern ihren Text
+    // außerhalb des per CSS ausgeblendeten Dialogs erneut.
+    const consentSelectors = hideCss
+      .split("{")[0]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const sel of consentSelectors) {
+      document.querySelectorAll(sel).forEach((el) => el.remove());
+    }
+    return (document.body.innerText || "")
       .replace(/[ \t]+/g, " ")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
-  });
+  }, COOKIE_HIDE_CSS);
 }
 
 /** Deterministische Signale — geht NICHT ans LLM als Fließtext, sondern als raw_signals. */
@@ -271,29 +290,73 @@ async function collectInternalLinks(page) {
   });
 }
 
+const SITEMAP_LOC_RE = /<loc>\s*(.*?)\s*<\/loc>/g;
+const MAX_SUB_SITEMAPS = 3;
+// Shop-Sitemaps listen zuerst Artikel/Kategorien — CMS-Seiten (Impressum,
+// Über uns) stehen, wenn überhaupt, in einer eigenen Unter-Sitemap.
+const SITEMAP_CONTENT_HINT = /(page|site|content|cms|custom|main|index)/i;
+
+async function fetchXmlLocs(context, url) {
+  try {
+    const res = await context.request.get(url, { timeout: 8000 });
+    if (!res.ok()) return [];
+    return [...(await res.text()).matchAll(SITEMAP_LOC_RE)].map((m) => m[1]);
+  } catch {
+    return [];
+  }
+}
+
 async function fetchSitemapUrls(context, origin) {
   const urls = [];
-  try {
-    const res = await context.request.get(`${origin}/sitemap.xml`, { timeout: 8000 });
-    if (!res.ok()) return urls;
-    let xml = await res.text();
-    let locs = [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/g)].map((m) => m[1]);
-    // Sitemap-Index: erste Unter-Sitemap nachladen
-    if (locs.length && locs.every((l) => l.endsWith(".xml"))) {
-      const sub = await context.request.get(locs[0], { timeout: 8000 });
-      if (sub.ok()) {
-        xml = await sub.text();
-        locs = [...xml.matchAll(/<loc>\s*(.*?)\s*<\/loc>/g)].map((m) => m[1]);
-      }
-    }
-    for (const l of locs) {
-      try {
-        const u = new URL(l);
-        if (u.origin === origin) urls.push(u.href);
-      } catch { /* ignore */ }
-    }
-  } catch { /* Sitemap optional */ }
+  const locs = await fetchXmlLocs(context, `${origin}/sitemap.xml`);
+  if (!locs.length) return urls;
+
+  let pageLocs = locs;
+  // Sitemap-Index: mehrere Unter-Sitemaps nachladen. Nur die erste zu lesen
+  // hat bei Shops dazu geführt, dass ausschließlich Artikel-URLs ankamen und
+  // Impressum/Über uns nie gecrawlt wurden.
+  if (locs.every((l) => l.endsWith(".xml"))) {
+    const ordered = [
+      ...locs.filter((l) => SITEMAP_CONTENT_HINT.test(l)),
+      ...locs.filter((l) => !SITEMAP_CONTENT_HINT.test(l)),
+    ].slice(0, MAX_SUB_SITEMAPS);
+    pageLocs = (await Promise.all(ordered.map((l) => fetchXmlLocs(context, l)))).flat();
+  }
+
+  for (const l of pageLocs) {
+    try {
+      const u = new URL(l);
+      if (u.origin === origin) urls.push(u.href);
+    } catch { /* ignore */ }
+  }
   return urls;
+}
+
+/**
+ * Direkt-Probe für Pflichtseiten, die weder in der Navigation noch in der
+ * Sitemap auftauchen (häufig bei Shop-Systemen mit CMS-Seiten außerhalb der
+ * Sitemap). Nur für Kategorien, die die Auswahl nicht abdecken konnte.
+ */
+const WELL_KNOWN_PATHS = {
+  impressum: ["/impressum", "/de/impressum", "/impressum.html", "/imprint"],
+  kontakt: ["/kontakt", "/de/kontakt", "/kontakt.html", "/contact"],
+  ueber_uns: ["/ueber-uns", "/de/ueber-uns", "/unternehmen", "/about", "/about-us"],
+};
+
+async function probeWellKnownPages(context, origin, missingCategories) {
+  const found = [];
+  for (const cat of missingCategories) {
+    for (const p of WELL_KNOWN_PATHS[cat] || []) {
+      try {
+        const res = await context.request.get(`${origin}${p}`, { timeout: 8000 });
+        if (res.ok() && (res.headers()["content-type"] || "").includes("text/html")) {
+          found.push(`${origin}${p}`);
+          break;
+        }
+      } catch { /* nächster Kandidat */ }
+    }
+  }
+  return found;
 }
 
 /** Homepage + max. 6 weitere Seiten nach Kategorie-Keywords auswählen. */
@@ -316,6 +379,18 @@ function selectPages(homepageUrl, candidateUrls) {
     }
   }
   return selected;
+}
+
+/** Welche PAGE_CATEGORIES deckt eine Auswahl ab? (ohne Homepage) */
+function coveredCategories(urls) {
+  const covered = new Set();
+  for (const url of urls.slice(1)) {
+    const { pathname } = new URL(url);
+    for (const cat of PAGE_CATEGORIES) {
+      if (cat.re.test(pathname)) covered.add(cat.name);
+    }
+  }
+  return covered;
 }
 
 function extFromUrlOrType(url, contentType) {
@@ -430,10 +505,31 @@ export async function crawl(startUrl, outputRoot = "output") {
     const internalLinks = await collectInternalLinks(page);
     const sitemapUrls = await fetchSitemapUrls(context, url.origin);
 
-    // ── Seitenauswahl (Sitemap zuerst, sonst interne Links) ──
-    const candidates = sitemapUrls.length ? sitemapUrls : internalLinks;
-    const pageUrls = selectPages(url.href, candidates);
+    // ── Seitenauswahl ──
+    // Interne Links ZUERST: Impressum/Kontakt hängen fast immer im Footer,
+    // während Shop-Sitemaps oft nur Artikel- und Kategorie-URLs listen.
+    // Die Sitemap ergänzt, sie ersetzt die Navigation nicht mehr.
+    let candidates = [...new Set([...internalLinks, ...sitemapUrls])];
+    let pageUrls = selectPages(url.href, candidates);
+
+    // Pflichtseiten, die weder Navigation noch Sitemap hergeben, direkt probieren.
+    const missing = ["impressum", "kontakt", "ueber_uns"].filter(
+      (c) => !coveredCategories(pageUrls).has(c)
+    );
+    if (missing.length) {
+      const probed = await probeWellKnownPages(context, url.origin, missing);
+      if (probed.length) {
+        console.log(`  Direkt-Probe fand: ${probed.join(", ")}`);
+        candidates = [...new Set([...probed, ...candidates])];
+        pageUrls = selectPages(url.href, candidates);
+      }
+    }
+
+    const covered = coveredCategories(pageUrls);
     console.log(`  Seitenauswahl (${pageUrls.length}):\n    ${pageUrls.join("\n    ")}`);
+    for (const cat of ["impressum", "kontakt", "ueber_uns"]) {
+      if (!covered.has(cat)) console.warn(`  ⚠ Keine ${cat}-Seite gefunden — Firmendaten werden dünn.`);
+    }
 
     // ── Alle Seiten crawlen: HTML, Fullpage-Screenshot, Text, Assets ──
     const pages = [];
@@ -461,8 +557,10 @@ export async function crawl(startUrl, outputRoot = "output") {
           subpageShotTaken = true;
         }
 
-        const text = await extractPageText(page);
+        // Assets VOR der Textextraktion einsammeln — extractPageText räumt
+        // Noise-Knoten aus dem Live-DOM.
         if (i > 0) mergePageAssets(await collectPageAssets(page), pageUrl);
+        const text = await extractPageText(page);
         pages.push({ url: pageUrl, html_file: path.relative(outDir, htmlFile), text });
         console.log(`  ✓ ${pageUrl} (${text.length} Zeichen Text)`);
       } catch (err) {
@@ -518,7 +616,16 @@ export async function crawl(startUrl, outputRoot = "output") {
     fs.writeFileSync(path.join(outDir, "raw-signals.json"), JSON.stringify(rawSignals, null, 2));
     fs.writeFileSync(
       path.join(outDir, "pages.json"),
-      JSON.stringify({ quelle_url: url.href, gecrawlt_am: new Date().toISOString(), seiten: pages }, null, 2)
+      JSON.stringify(
+        {
+          quelle_url: url.href,
+          gecrawlt_am: new Date().toISOString(),
+          abdeckung: [...covered],
+          seiten: pages,
+        },
+        null,
+        2
+      )
     );
     fs.writeFileSync(
       path.join(outDir, "assets.json"),
