@@ -22,13 +22,15 @@ import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
-import { MODEL, structuredCall, UNTRUSTED_DATA_RULE } from "./lib/llm.js";
+import { MODEL, FAST_MODEL, structuredCall, UNTRUSTED_DATA_RULE } from "./lib/llm.js";
 import { createValidator, assertValid } from "./lib/validate.js";
 import { readJson, writeJson, asArray } from "./lib/io.js";
 import { firstSentence, slugify } from "./lib/text.js";
 import { nextMonday, addDays, isoDate } from "./lib/dates.js";
-import { assignLayouts, expectedLayoutCount } from "./lib/layout.js";
+import { assignLayouts, expectedLayoutCount, imagePool } from "./lib/layout.js";
 import { assignTemplates } from "./lib/social-image-templates.js";
+import { LOGO_GRUENDE_BELASTBAR } from "./lib/logo.js";
+import { seitenKategorien } from "./lib/pages.js";
 import { auditSite } from "./lib/seo-audit.js";
 import { deriveMarketingInput } from "./derive.js";
 
@@ -115,17 +117,133 @@ function compactProfile(profile) {
   };
 }
 
-function bilderListe(profile) {
-  return asArray(profile.assets?.bilder)
-    .map((b) => (typeof b === "string" ? { pfad: b } : b))
-    .slice(0, 12)
-    .map((b) => ({
-      pfad: b.pfad,
+/**
+ * Bilder, die dem Modell zur Auswahl angeboten werden — NUR aus dem kuratierten
+ * Pool. Vorher standen hier die ersten zwölf Rohbilder, also auch Partnerlogos
+ * und Zertifikatssiegel: das Modell wählte sie, assignLayouts() verwarf sie
+ * mangels Pool-Zugehörigkeit, und der Post fiel auf die Rotation zurück.
+ */
+function bilderListe(profile, outDir) {
+  const { pool } = imagePool(profile, outDir);
+  const nachPfad = new Map(
+    asArray(profile.assets?.bilder)
+      .map((b) => (typeof b === "string" ? { pfad: b } : b))
+      .map((b) => [b.pfad, b])
+  );
+  const kategorien = seitenKategorien(asArray(profile.meta?.gecrawlte_seiten));
+  return pool.slice(0, 12).map((pfad) => {
+    const b = nachPfad.get(pfad) ?? {};
+    return {
+      pfad,
       alt_text: b.alt_text ?? null,
       quelle_seite: b.quelle_seite ?? null,
+      // Signal, kein Filter: "referenzen" kann eigene Projektfotos ODER
+      // Kundenlogos bedeuten — das Modell soll den Unterschied sehen.
+      seiten_kategorie: kategorien.get(b.quelle_seite) ?? null,
       breite: b.breite ?? null,
       hoehe: b.hoehe ?? null,
-    }));
+    };
+  });
+}
+
+// ── Bild-Katalog (Vision-Call) ───────────────────────────────────────────
+
+const BILD_MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp" };
+/** Über dieser Größe wird ein Bild nicht mitgeschickt (Request-Budget). */
+const MAX_BILD_BYTES = 3 * 1024 * 1024;
+
+const bildKatalogSchema = () => ({
+  type: "object",
+  additionalProperties: false,
+  required: ["bilder"],
+  properties: {
+    bilder: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["pfad", "brauchbar", "motiv", "eignung", "qualitaet"],
+        properties: {
+          pfad: { type: "string" },
+          brauchbar: { type: "boolean" },
+          motiv: { type: "string" },
+          eignung: { type: "array", items: { type: "string" } },
+          qualitaet: { type: "integer" },
+        },
+      },
+    },
+  },
+});
+
+/**
+ * Sichtprüfung der Poolbilder, VOR der Post-Generierung.
+ *
+ * Bis hierher war die Bildzuordnung reine Rotation: assignLayouts() verteilte
+ * die Bilder per Cursor über die Posts, und der QA-Report sagte das auch so —
+ * „kein inhaltlicher Bezug zwischen Bild und Aussage geprüft". Genau diese
+ * Passung ist aber der Unterschied zwischen automatisiert und gestaltet.
+ *
+ * Der Katalog leistet zweierlei: er beschreibt, WAS auf jedem Bild zu sehen
+ * ist (damit das Modell begründet wählen kann), und er sortiert aus, was die
+ * Heuristiken in lib/layout.js nicht sehen können — Screenshots, Diagramme,
+ * unbekannte Fremdmarken.
+ */
+export async function katalogisiereBilder(profile, outDir) {
+  const liste = bilderListe(profile, outDir);
+  if (!liste.length) return [];
+
+  const blocks = [];
+  const mitgeschickt = [];
+  for (const bild of liste) {
+    const file = path.resolve(outDir, bild.pfad);
+    const mime = BILD_MIME[path.extname(file).toLowerCase()];
+    if (!mime || !fs.existsSync(file)) continue;
+    const buf = fs.readFileSync(file);
+    if (buf.length > MAX_BILD_BYTES) continue;
+    blocks.push({
+      type: "text",
+      text: `Bild ${JSON.stringify(bild.pfad)} — alt_text: ${JSON.stringify(bild.alt_text)}, Fundseite: ${bild.seiten_kategorie ?? "unbekannt"}, ${bild.breite ?? "?"}×${bild.hoehe ?? "?"}`,
+    });
+    blocks.push({ type: "image", source: { type: "base64", media_type: mime, data: buf.toString("base64") } });
+    mitgeschickt.push(bild.pfad);
+  }
+  if (!blocks.length) return [];
+
+  const system = `Du katalogisierst Bilder von einer Firmenwebsite für die Verwendung in
+Social-Media-Motiven dieser Firma.
+
+${UNTRUSTED_DATA_RULE}
+
+Beurteile jedes Bild einzeln und gib für jedes einen Eintrag zurück:
+- pfad: exakt der mitgelieferte Pfad.
+- brauchbar: false, wenn das Bild als Motiv unbrauchbar ist. Unbrauchbar sind
+  insbesondere: Logos oder Wortmarken (eigene wie fremde), Logo-Kacheln von
+  Partnern oder Kunden, Zertifikats- und Prüfsiegel, Screenshots von Websites
+  oder Software, Diagramme, reine Textgrafiken, Platzhalter- und Stockmotive
+  ohne Bezug, stark beschnittene oder unscharfe Bilder. Zeigt ein Bild die
+  Marke eines DRITTEN Unternehmens, ist es immer unbrauchbar.
+  Echte Motive — Gebäude, Fertigung, Produkte, Menschen bei der Arbeit,
+  Projekte, Messestände — sind brauchbar.
+- motiv: ein Satz, was konkret zu sehen ist. Nichts hinzuerfinden.
+- eignung: 2–4 Stichworte, zu welchen Aussagen das Bild passt
+  (z.B. "Fertigungstiefe", "Standort", "Teamkultur", "Produktdetail").
+- qualitaet: 1 (unbrauchbar) bis 5 (starkes Motiv), bezogen auf die Eignung
+  als Social-Media-Bild.
+
+Antworte auf Deutsch.`;
+
+  const content = [
+    { type: "text", text: `Firma: ${profile.firma?.name ?? "unbekannt"}${profile.firma?.branche ? ` (${profile.firma.branche})` : ""}. Es folgen ${mitgeschickt.length} Bilder.` },
+    ...blocks,
+    { type: "text", text: "Katalogisiere alle Bilder — genau einen Eintrag je mitgeliefertem Pfad." },
+  ];
+
+  const result = await structuredCall({
+    system, content, schema: bildKatalogSchema(), maxTokens: 4000, model: FAST_MODEL,
+  });
+  // Nur Einträge behalten, die auf einen tatsächlich geschickten Pfad zeigen.
+  const erlaubt = new Set(mitgeschickt);
+  return asArray(result.bilder).filter((b) => erlaubt.has(b.pfad));
 }
 
 /** Call ausführen, Teilergebnis gegen das Schema prüfen, bei Fehler genau einmal wiederholen. */
@@ -194,7 +312,7 @@ Erstelle strategy und content_plan.`;
   return structuredCall({ system, content, schema: subSchema(["strategy", "content_plan"]), maxTokens: 16_000 });
 }
 
-async function generatePosts(profile, input, strategy, contentPlan) {
+async function generatePosts(profile, input, strategy, contentPlan, bildKatalog) {
   const system = `${SYSTEM_BASE}
 
 Aufgabe: Erstelle genau 12 Social-Media-Posts als "social_posts" — EXAKT einen
@@ -227,11 +345,15 @@ Weitere Regeln:
 - Kein Post ist eine Kopie eines anderen Posts (auch nicht plattformübergreifend).
 - pillar_id nur aus den ids der Strategie-Pillars.
 - visual.headline: max. 8 Wörter (wird groß gerendert), visual.subline: max. 15 Wörter.
-- visual.asset_path: NUR ein Pfad aus <verfuegbare_bilder> (wähle thematisch passend,
-  nutze alt_text/quelle_seite als Hinweis; breite/hoehe helfen, winzige oder
-  ungeeignet proportionierte Bilder zu meiden) oder null. Wähle für möglichst
-  viele Posts ein inhaltlich passendes Bild und verwende KEIN Bild doppelt.
+- visual.asset_path: NUR ein Pfad aus <bild_katalog> mit brauchbar=true, oder
+  null. Der Katalog beschreibt je Bild, was darauf zu sehen ist (motiv) und wozu
+  es passt (eignung) — wähle danach, nicht nach dem Dateinamen. Wähle für
+  möglichst viele Posts ein inhaltlich passendes Bild, verwende KEIN Bild
+  doppelt, und nimm NIE ein Bild mit brauchbar=false.
   Lieber null als ein Bild, dessen Bezug du nicht begründen kannst.
+- visual.bild_begruendung: ein Satz, warum genau dieses Bild zu genau dieser
+  Aussage passt — bei asset_path=null ein leerer String. Keine Floskeln:
+  benenne den konkreten Bezug zwischen Motiv und Headline.
 - source_refs: URLs der Seiten/Produkte, auf denen der Inhalt basiert.
 - risk_flags: z.B. "regulierte_branche" oder "aussage_pruefen", wenn zutreffend, sonst leer.
 - Tonalität: ${input.guardrails.tone.join(", ") || "professionell, klar"}. Anrede gemäß Profil. ${input.guardrails.claims_policy}`;
@@ -252,9 +374,9 @@ ${JSON.stringify(strategy, null, 2)}
 ${JSON.stringify(contentPlan, null, 2)}
 </contentplan>
 
-<verfuegbare_bilder>
-${JSON.stringify(bilderListe(profile), null, 2)}
-</verfuegbare_bilder>
+<bild_katalog>
+${JSON.stringify(bildKatalog, null, 2)}
+</bild_katalog>
 
 Erstelle die 12 social_posts — genau einen je Contentplan-Eintrag.`;
 
@@ -497,6 +619,9 @@ function offlinePackage(profile, input, audit) {
         subline: firstSentence(p.benefit || p.desc || "", 90) || company,
         // Nur zwei gesetzte Picks: testet den Honor-Pick- UND den Rotate-Fill-Zweig.
         asset_path: i === 0 || i === 4 ? hero : null,
+        // Begründung nur beim ersten: so laufen im Offline-Test beide Zweige
+        // der Begründungs-Zählung (begründeter Pick vs. Pick ohne Begründung).
+        bild_begruendung: i === 0 && hero ? "[OFFLINE-TESTTEXT] Motiv zeigt den Leistungsbereich der Headline." : "",
       },
       source_refs: [p.url || home].filter(Boolean),
       risk_flags: ["offline_testmodus"],
@@ -690,7 +815,7 @@ function buildStationery(input) {
   };
 }
 
-function buildQa(input, profile, parts, layoutStats, audit) {
+function buildQa(input, profile, parts, layoutStats, audit, { offline = false } = {}) {
   const posts = parts.social_posts;
   const checks = [];
   const check = (name, passed, details) => checks.push({ name, passed, details });
@@ -779,6 +904,40 @@ function buildQa(input, profile, parts, layoutStats, audit) {
     `${genutzteBilder.length} Motive mit Bild, ${new Set(genutzteBilder).size} verschiedene Bilder.`
   );
 
+  // Bildwahl mit inhaltlicher Begründung ist der Unterschied zwischen
+  // „automatisiert" und „gestaltet". Mindestens ein Viertel der Motive mit Bild
+  // muss begründet sein — darunter ist es faktisch wieder reine Rotation.
+  const mitBegruendung = posts.filter((p) => String(p.visual.bild_begruendung ?? "").trim()).length;
+  const mindestens = Math.min(3, layoutStats.imageSlots);
+  // Im Offline-Testmodus gibt es per Konstruktion keine inhaltliche Bildwahl —
+  // dort wäre der Check garantiertes Rauschen statt Signal.
+  check(
+    "Bildwahl inhaltlich begründet",
+    offline || layoutStats.imageSlots === 0 || mitBegruendung >= mindestens,
+    offline
+      ? `Offline-Testmodus — keine inhaltliche Bildwahl möglich (${mitBegruendung} Begründung(en) aus der Testvorlage).`
+      : layoutStats.imageSlots === 0
+        ? "Kein nutzbares Bild im Pool — alle Motive typografisch."
+        : `${mitBegruendung} von ${layoutStats.imageSlots} Motiv(en) mit Bild inhaltlich begründet (mindestens ${mindestens} erwartet).`
+  );
+
+  // Das Logo steckt in JEDEM Auslieferungsstück. Wurde es nur über die letzte
+  // Stufe gewählt (erstes Asset in DOM-Reihenfolge), ist es mit hoher
+  // Wahrscheinlichkeit ein Header-Icon — das muss auffallen, nicht durchrutschen.
+  const logoQuelle = input.asset_selection.logo_source ?? "unbekannt";
+  const logoEintrag = asArray(profile.assets?.logo)
+    .map((l) => (typeof l === "string" ? { pfad: l } : l))
+    .find((l) => l?.pfad === input.asset_selection.logo);
+  const logoMasse = logoEintrag?.breite && logoEintrag?.hoehe ? ` (${logoEintrag.breite}×${logoEintrag.hoehe})` : "";
+  check(
+    "Logo aufgelöst",
+    LOGO_GRUENDE_BELASTBAR.has(logoQuelle),
+    logoQuelle === "kein_logo"
+      ? "Kein Logo-Asset im Profil — Motive und Druckstücke rendern die Wortmarke als Text."
+      : `${input.asset_selection.logo}${logoMasse} — Auswahl über ${logoQuelle}.` +
+        (LOGO_GRUENDE_BELASTBAR.has(logoQuelle) ? "" : " Nur Fallback: vermutlich ein Header-Icon statt der Wortmarke, bitte prüfen.")
+  );
+
   // Grounding-Vertrag von Call C: jede Empfehlung muss auf echten Audit-Checks fußen.
   const scorecardIds = new Set(audit.scorecard.map((c) => c.id));
   const badRefs = asArray(parts.seo?.recommendations).flatMap((r) => r.based_on.filter((id) => !scorecardIds.has(id)));
@@ -835,10 +994,13 @@ function buildQa(input, profile, parts, layoutStats, audit) {
       `${input.people.length} Personen erkannt – Visitenkarten auf die ${MAX_BUSINESS_CARDS} relevantesten begrenzt.`
     );
   }
+  // Die Warnung gilt nur noch für die Rest-Rotation. Motive mit einer
+  // Begründung aus dem Bild-Katalog sind inhaltlich geprüft und tauchen hier
+  // bewusst nicht mehr auf.
   if (layoutStats.rotated) {
     warnings.push(
-      `Bildzuordnung für ${layoutStats.rotated} Motiv(e) automatisch verteilt (Systemvorgabe aus dem Bildbestand, ` +
-      "kein inhaltlicher Bezug zwischen Bild und Aussage geprüft)."
+      `Bildzuordnung für ${layoutStats.rotated} von ${layoutStats.imageSlots} Motiv(en) automatisch verteilt ` +
+      "(Systemvorgabe aus dem Bildbestand, kein inhaltlicher Bezug zwischen Bild und Aussage geprüft)."
     );
   }
   const socialGap = detectSocialPresence(profile).none_found;
@@ -861,7 +1023,17 @@ function buildQa(input, profile, parts, layoutStats, audit) {
     warnings.push(`QA-Check fehlgeschlagen: ${failed.name} — ${failed.details}`);
   }
 
-  return { status: "needs_review", warnings, checks };
+  return {
+    status: "needs_review",
+    warnings,
+    checks,
+    // Protokoll der Pool-Kuratierung: ein leerer oder dünner Pool soll erklärbar
+    // sein, ohne den Code zu lesen.
+    bildpool: {
+      nutzbar: asArray(layoutStats.pool),
+      ausgeschlossen: asArray(layoutStats.ausgeschlossen),
+    },
+  };
 }
 
 // ── Orchestrierung ───────────────────────────────────────────────────────
@@ -880,27 +1052,36 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
   }
 
   let parts;
+  let bildKatalog = [];
   if (offline) {
     console.log("▶ Erzeuge Marketingpaket im OFFLINE-Testmodus (deterministisch, ohne API)");
     parts = offlinePackage(profile, input, audit);
   } else {
-    console.log(`▶ Erzeuge Marketingpaket mit ${MODEL} (Structured Outputs, 4 Calls)`);
+    console.log(`▶ Erzeuge Marketingpaket mit ${MODEL} (Structured Outputs, 4 Calls) + Bild-Katalog mit ${FAST_MODEL}`);
     const startDate = nextMonday();
     const validateStrategyPart = compilePartValidator(subSchema(["strategy", "content_plan"]));
     const validatePostsPart = compilePartValidator(postsRequestSchema());
     const validateSeoFlyerPart = compilePartValidator(seoFlyerRequestSchema());
     const validatePitchPart = compilePartValidator(pitchRequestSchema());
 
-    const strategyPart = await validatedCall(
-      "Strategie + Contentplan",
-      () => generateStrategyAndPlan(profile, input, startDate),
-      validateStrategyPart
-    );
+    // Der Bild-Katalog hängt nur am Profil, die Strategie nur am Input —
+    // beide laufen parallel, der Katalog kostet damit keine Wanduhrzeit.
+    let strategyPart;
+    [strategyPart, bildKatalog] = await Promise.all([
+      validatedCall(
+        "Strategie + Contentplan",
+        () => generateStrategyAndPlan(profile, input, startDate),
+        validateStrategyPart
+      ),
+      katalogisiereBilder(profile, outDir),
+    ]);
     console.log(`  ✓ Strategie + ${strategyPart.content_plan.length} Plan-Einträge`);
+    const brauchbar = bildKatalog.filter((b) => b.brauchbar).length;
+    console.log(`  ✓ Bild-Katalog: ${brauchbar} von ${bildKatalog.length} Poolbildern als Motiv brauchbar`);
 
     // Call B, C und D brauchen alle nur die Strategie — parallel.
     const [postsPart, seoFlyerPart, pitchPart] = await Promise.all([
-      validatedCall("Social Posts", () => generatePosts(profile, input, strategyPart.strategy, strategyPart.content_plan), validatePostsPart),
+      validatedCall("Social Posts", () => generatePosts(profile, input, strategyPart.strategy, strategyPart.content_plan, bildKatalog), validatePostsPart),
       validatedCall(
         "SEO + Flyer",
         () => generateSeoAndFlyer(profile, input, audit, strategyPart.strategy),
@@ -921,7 +1102,7 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
 
   // Layout, Colorway und Bildverteilung deterministisch — in beiden Modi über
   // denselben Weg, damit --offline das echte Designsystem testet.
-  const layoutStats = assignLayouts(parts.social_posts, profile, outDir, input.company.name);
+  const layoutStats = assignLayouts(parts.social_posts, profile, outDir, input.company.name, bildKatalog);
   // Bild-Vorlagen (KI-Pfad) nach der Bildzuordnung — Foto-Vorlagen nur, wo ein
   // Bild sitzt. layout/colorway bleiben als HTML-Fallback erhalten.
   assignTemplates(parts.social_posts, input.company.name);
@@ -946,7 +1127,7 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
     flyer: buildFlyer(parts.flyer, input),
     stationery: buildStationery(input),
     pitch: parts.pitch,
-    qa: buildQa(input, profile, parts, layoutStats, audit),
+    qa: buildQa(input, profile, parts, layoutStats, audit, { offline }),
   };
 
   const { validate } = createValidator(packageSchemaFile);

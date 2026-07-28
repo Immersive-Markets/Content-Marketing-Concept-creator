@@ -102,7 +102,7 @@
           "visual": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["betonung", "template", "layout", "colorway", "headline", "subline", "asset_path"],
+            "required": ["betonung", "template", "layout", "colorway", "headline", "subline", "asset_path", "bild_begruendung"],
             "properties": {
               "betonung": {
                 "type": "string",
@@ -130,7 +130,8 @@
               },
               "headline": { "type": "string", "description": "Kurz, max. ~8 Wörter — wird groß auf dem Motiv gerendert" },
               "subline": { "type": "string", "description": "Max. ~15 Wörter" },
-              "asset_path": { "type": ["string", "null"], "description": "Lokaler Bild-Pfad aus der bereitgestellten Asset-Liste, sonst null" }
+              "asset_path": { "type": ["string", "null"], "description": "Lokaler Bild-Pfad aus der bereitgestellten Asset-Liste, sonst null" },
+              "bild_begruendung": { "type": "string", "description": "Warum dieses Bild zu dieser Aussage passt (vom Modell, auf Basis des Vision-Katalogs). Leer, wenn kein Bild gewählt wurde oder die Zuordnung aus der Rotation stammt" }
             }
           },
           "source_refs": { "type": "array", "items": { "type": "string" } },
@@ -416,7 +417,7 @@
     "qa": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "warnings", "checks"],
+      "required": ["status", "warnings", "checks", "bildpool"],
       "properties": {
         "status": { "type": "string", "enum": ["needs_review"] },
         "warnings": { "type": "array", "items": { "type": "string" } },
@@ -430,6 +431,27 @@
               "name": { "type": "string" },
               "passed": { "type": "boolean" },
               "details": { "type": "string" }
+            }
+          }
+        },
+        "bildpool": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Kuratierung des Motivpools: was drin ist und warum etwas draußen blieb. Ohne dieses Protokoll ist ein dünner oder leerer Pool nicht erklärbar",
+          "required": ["nutzbar", "ausgeschlossen"],
+          "properties": {
+            "nutzbar": { "type": "array", "items": { "type": "string" } },
+            "ausgeschlossen": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pfad", "grund"],
+                "properties": {
+                  "pfad": { "type": "string" },
+                  "grund": { "type": "string" }
+                }
+              }
             }
           }
         }

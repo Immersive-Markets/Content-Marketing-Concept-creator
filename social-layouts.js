@@ -10,7 +10,10 @@
  * Silhouette, deshalb ist der Colorway nur der zweite Unterscheider.
  *
  * Jeder Renderer bekommt einen ctx:
- *   { post, company, theme, logo, hero, surface, ink, accent, ctaInk, logoFilter }
+ *   { post, company, theme, logo, hero, surface, ink, accent, ctaInk,
+ *     logoFilter, logoPlatte }
+ * `logo` ist bereits die zur Flächenlage passende Fassung (render.js wählt sie
+ * aus asset_selection.logo_hell/logo_dunkel).
  *
  * Kein interner Tag (früher pillar_id als Eyebrow): die freigewordene Fläche
  * trägt jetzt echten Inhalt — Sub-Headline und einen CTA-Chip.
@@ -37,20 +40,20 @@ ${css}
 /**
  * Logo als Bild, sonst der Firmenname als Wortmarke.
  *
- * Wichtig: KEIN destruktiver Monochrom-Filter mehr. Viele gecrawlte Logos sind
- * Rastergrafiken mit deckendem (weißem) Hintergrund — brightness(0)+invert
- * machte daraus einen soliden Block (das „leere Kästchen"-Artefakt). Auf dunklem
- * Grund liegt das Logo daher auf einer weißen Platte (Badge-Anmutung), auf hellem
- * Grund unverändert.
+ * Die weiße Platte ist die AUSNAHME, nicht die Regel: sie kommt nur noch, wenn
+ * lib/logo.js weder eine echte helle Gegenfassung gefunden hat noch ein SVG
+ * vorliegt, dessen Silhouette sich gefahrlos aufhellen ließe — also genau bei
+ * Rastergrafiken mit deckendem Hintergrund (das „leere Kästchen"-Artefakt).
+ * In allen anderen Fällen liegt das Logo frei auf der Fläche.
  */
 function logoMark(ctx, { w = 150, h = 84, align = "left center" } = {}) {
-  const { logo, company, ink } = ctx;
-  const onDark = String(ink).toLowerCase() === "#ffffff";
+  const { logo, company, ink, logoFilter = "none", logoPlatte = false } = ctx;
   if (logo) {
-    if (onDark) {
-      return `<span style="display:inline-flex;background:#fff;border-radius:14px;padding:16px 20px;box-shadow:0 8px 24px #00000030"><img src="${logo}" alt="${escapeHtml(company)}" style="width:${w}px;height:${h}px;object-fit:contain;object-position:${align};display:block"></span>`;
+    const img = `<img src="${logo}" alt="${escapeHtml(company)}" style="width:${w}px;height:${h}px;object-fit:contain;object-position:${align};display:block;filter:${logoFilter}">`;
+    if (logoPlatte) {
+      return `<span style="display:inline-flex;background:#fff;border-radius:14px;padding:16px 20px;box-shadow:0 8px 24px #00000030">${img}</span>`;
     }
-    return `<img src="${logo}" alt="${escapeHtml(company)}" style="width:${w}px;height:${h}px;object-fit:contain;object-position:${align};display:block">`;
+    return img;
   }
   return `<div style="color:${ink};font-weight:800;font-size:26px;letter-spacing:.04em;white-space:nowrap">${escapeHtml(company)}</div>`;
 }
@@ -198,12 +201,17 @@ p{font-size:27px;line-height:1.35;margin:0 0 34px;max-width:680px;opacity:.85}
 // ── 6. accent-geometric ──────────────────────────────────────────────────
 // Reine CSS-Geometrie, das einzige rechtsbündige Layout.
 function accentGeometric(ctx) {
-  const { post, theme, surface, ink, accent } = ctx;
+  const { post, theme, surface, ink, accent, accentFlaechig = true } = ctx;
   const size = fit(post.visual.headline, 74);
+  // Flächendeckel: die Scheibe ist das größte Akzentelement im ganzen System
+  // (~45 % der Fläche). Verträgt der Akzent keine großen Flächen — Neon-CTA-Töne
+  // etwa —, schrumpft sie auf ein Akzentelement statt eines Farbfelds.
+  const d = accentFlaechig ? 760 : 380;
+  const off = accentFlaechig ? { top: -250, right: -210 } : { top: -120, right: -110 };
   return shell(
     theme,
     `.canvas{background:${surface};color:${ink}}
-.disc{position:absolute;width:760px;height:760px;border-radius:50%;background:${accent};top:-250px;right:-210px;opacity:.9}
+.disc{position:absolute;width:${d}px;height:${d}px;border-radius:50%;background:${accent};top:${off.top}px;right:${off.right}px;opacity:.9}
 .ring{position:absolute;width:420px;height:420px;border-radius:50%;border:2px solid ${ink}33;left:-140px;bottom:-120px}
 .top{position:absolute;top:64px;left:64px;z-index:2}
 .body{position:absolute;left:72px;right:72px;bottom:72px;z-index:2;text-align:right;display:flex;flex-direction:column;align-items:flex-end}
@@ -218,10 +226,14 @@ p{font-size:28px;line-height:1.32;margin:0 0 28px;max-width:660px;opacity:.9}`,
 // ── 7. logo-monogram ─────────────────────────────────────────────────────
 // Logo (oder Initialen) als übergroßes Grafikelement, das aus dem Bild läuft.
 function logoMonogram(ctx) {
-  const { post, theme, logo, company, surface, ink, accent, logoFilter } = ctx;
+  const { post, theme, logo, company, surface, ink, accent } = ctx;
   const size = fit(post.visual.headline, 76);
+  // Die Riesen-Marke ist ein DEKORATIVES Element bei 10 % Deckkraft — hier ist
+  // die Monochrom-Reduktion gewollt (und unabhängig von der Logo-Fassung, die
+  // logoMark() unten im Fuß korrekt und unverfälscht setzt).
+  const markFilter = String(ink).toLowerCase() === "#ffffff" ? "brightness(0) invert(1)" : "brightness(0)";
   const mark = logo
-    ? `<img class="mark" src="${logo}" alt="" style="filter:${logoFilter}">`
+    ? `<img class="mark" src="${logo}" alt="" style="filter:${markFilter}">`
     : `<div class="mark mono">${escapeHtml(initials(company))}</div>`;
   return shell(
     theme,
