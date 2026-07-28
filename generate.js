@@ -2,8 +2,9 @@
  * generate.js — Stufe 5: Marketing-Starterpaket erzeugen.
  *
  * Zwei Structured-Output-Calls an Claude:
- *   Call A: Strategie + 4-Wochen-Contentplan
- *   Call B: 9 plattformspezifische Social Posts (3x LinkedIn/Instagram/Facebook)
+ *   Call A: Strategie + 4-Wochen-Contentplan (12 Einträge, 4x je Kanal)
+ *   Call B: 12 plattformspezifische Social Posts — einer je Contentplan-Eintrag
+ *           (4x LinkedIn/Instagram/Facebook, mit Datum aus dem Plan)
  *
  * Visitenkarten-Daten und QA-Report entstehen deterministisch (kein LLM nötig).
  *
@@ -27,6 +28,7 @@ import { readJson, writeJson, asArray } from "./lib/io.js";
 import { firstSentence, slugify } from "./lib/text.js";
 import { nextMonday, addDays, isoDate } from "./lib/dates.js";
 import { assignLayouts, expectedLayoutCount } from "./lib/layout.js";
+import { assignTemplates } from "./lib/social-image-templates.js";
 import { auditSite } from "./lib/seo-audit.js";
 import { deriveMarketingInput } from "./derive.js";
 
@@ -49,8 +51,8 @@ function subSchema(keys) {
 }
 
 /**
- * layout und colorway setzt lib/layout.js deterministisch NACH dem Call — das
- * Modell darf sie gar nicht erst liefern. Entfernt sie aus einem
+ * template, layout und colorway setzt der Code deterministisch NACH dem Call —
+ * das Modell darf sie gar nicht erst liefern. Entfernt sie aus einem
  * social_posts-Teilschema, damit API-Schema und Validator denselben Vertrag
  * prüfen (echte Teilmenge der einen Schema-Datei).
  * Mutiert gefahrlos: subSchema() liest die Datei bei jedem Aufruf neu.
@@ -63,7 +65,7 @@ function omitVisualKeys(schema, keys) {
 }
 
 /** Vom Modell zu liefernder Teil des Posts-Schemas (ohne deterministische Felder). */
-const postsRequestSchema = () => omitVisualKeys(subSchema(["social_posts"]), ["layout", "colorway"]);
+const postsRequestSchema = () => omitVisualKeys(subSchema(["social_posts"]), ["template", "layout", "colorway"]);
 
 /**
  * Call C liefert nur die Text-Teile: seo.checks kommt deterministisch aus dem
@@ -173,7 +175,9 @@ Regeln für die Strategie:
 
 Regeln für den Contentplan:
 - Genau 12 Einträge, verteilt über 4 Wochen ab ${isoDate(startDate)}.
-- Plattform-Mix entsprechend der Kanalpriorisierung (stärkster Kanal am häufigsten).
+- Plattform-Verteilung: GENAU 4× linkedin, 4× instagram, 4× facebook (je Kanal 4 Beiträge).
+- Pro Woche 3 Beiträge; die Kanäle über die 4 Wochen ausgewogen streuen (nicht drei gleiche Kanäle in einer Woche).
+- Reihenfolge nach date aufsteigend; realistische Wochentage (Mo–Fr).
 - pillar_id nur aus den ids der content_pillars.
 - source_refs: konkrete URLs aus den gelieferten Daten (Produkt- oder Quellseiten).`;
 
@@ -187,15 +191,20 @@ ${JSON.stringify(input, null, 2)}
 
 Erstelle strategy und content_plan.`;
 
-  return structuredCall({ system, content, schema: subSchema(["strategy", "content_plan"]), maxTokens: 10_000 });
+  return structuredCall({ system, content, schema: subSchema(["strategy", "content_plan"]), maxTokens: 16_000 });
 }
 
-async function generatePosts(profile, input, strategy) {
+async function generatePosts(profile, input, strategy, contentPlan) {
   const system = `${SYSTEM_BASE}
 
-Aufgabe: Erstelle genau 9 Social-Media-Posts als "social_posts":
-je 3 für LinkedIn (ids linkedin-01..03), Instagram (instagram-01..03)
-und Facebook (facebook-01..03).
+Aufgabe: Erstelle genau 12 Social-Media-Posts als "social_posts" — EXAKT einen
+je Eintrag aus <contentplan> (12 Einträge). Übernimm aus dem jeweiligen Plan-
+Eintrag unverändert: date, platform, pillar_id und das Thema (topic → als
+inhaltliche Grundlage). Baue daraus den vollständigen Post (headline, body, cta,
+hashtags, visual). Reihenfolge der Posts wie im Contentplan (nach date).
+
+IDs nach Kanal fortlaufend: linkedin-01..04, instagram-01..04, facebook-01..04
+(insgesamt 4 je Kanal, passend zum Contentplan).
 
 Plattform-Profile (nicht nur Längenvarianten!):
 - LinkedIn: klare fachliche These aus Unternehmensperspektive, konkreter
@@ -206,14 +215,15 @@ Plattform-Profile (nicht nur Längenvarianten!):
   Anknüpfung, 300–700 Zeichen, 0–3 Hashtags.
 
 visual.betonung — der inhaltliche Schwerpunkt des Motivs. Danach wählt das
-Designsystem anschließend das Layout aus, du wählst es NICHT selbst:
+Designsystem anschließend Vorlage/Layout aus, du wählst sie NICHT selbst:
 - "bild"    : lebt von einem konkreten Foto (Team, Fertigung, Produkt, Standort).
 - "zahl"    : eine belegte Kennzahl oder Jahreszahl trägt die Aussage.
 - "zitat"   : Haltung, Anspruch oder Kernbotschaft als zitierbarer Satz.
 - "aussage" : sachliche Fachaussage ohne Bild- oder Zahlenanker.
-Über die 9 Posts muss jeder der vier Werte mindestens einmal vorkommen.
+Über die 12 Posts muss jeder der vier Werte mindestens einmal vorkommen.
 
 Weitere Regeln:
+- date, platform, pillar_id jedes Posts stimmen exakt mit seinem Contentplan-Eintrag überein.
 - Kein Post ist eine Kopie eines anderen Posts (auch nicht plattformübergreifend).
 - pillar_id nur aus den ids der Strategie-Pillars.
 - visual.headline: max. 8 Wörter (wird groß gerendert), visual.subline: max. 15 Wörter.
@@ -238,13 +248,17 @@ ${JSON.stringify({ company: input.company, facts: input.facts, guardrails: input
 ${JSON.stringify(strategy, null, 2)}
 </strategie>
 
+<contentplan>
+${JSON.stringify(contentPlan, null, 2)}
+</contentplan>
+
 <verfuegbare_bilder>
 ${JSON.stringify(bilderListe(profile), null, 2)}
 </verfuegbare_bilder>
 
-Erstelle die 9 social_posts.`;
+Erstelle die 12 social_posts — genau einen je Contentplan-Eintrag.`;
 
-  return structuredCall({ system, content, schema: postsRequestSchema(), maxTokens: 16_000 });
+  return structuredCall({ system, content, schema: postsRequestSchema(), maxTokens: 20_000 });
 }
 
 /** Audit-Sicht für den Prompt: Scorecard komplett, dazu die 10 auffälligsten Seiten. */
@@ -460,34 +474,35 @@ function offlinePackage(profile, input, audit) {
     };
   });
 
-  const pillars = ["expertise", "services", "trust"];
+  // Ein Post je Contentplan-Eintrag (12), date/platform/pillar übernommen —
+  // exakt der Vertrag des KI-Pfads. IDs je Kanal fortlaufend.
   const betonungen = ["bild", "aussage", "zahl", "zitat"];
-  const social_posts = ["linkedin", "instagram", "facebook"].flatMap((platform, ch) =>
-    [0, 1, 2].map((n) => {
-      const p = prod(n);
-      const i = ch * 3 + n;
-      return {
-        id: `${platform}-0${n + 1}`,
-        platform,
-        pillar_id: pillars[n],
-        headline: `${p.name} im Überblick`,
-        body: `[OFFLINE-TESTTEXT] ${p.desc || input.company.description}`,
-        cta: "Mehr erfahren.",
-        hashtags: platform === "instagram" ? ["#Einblick", "#Team", "#Qualitaet"] : ["#B2B", "#Fachwissen"],
-        visual: {
-          betonung: betonungen[i % betonungen.length],
-          // layout/colorway setzt assignLayouts() unten — wie im KI-Pfad.
-          headline: p.name,
-          subline: firstSentence(p.benefit || p.desc || "", 90) || company,
-          // Nur zwei gesetzte Picks: testet den Honor-Pick- UND den Rotate-Fill-Zweig.
-          asset_path: i === 0 || i === 4 ? hero : null,
-        },
-        source_refs: [p.url || home].filter(Boolean),
-        risk_flags: ["offline_testmodus"],
-        status: "needs_review",
-      };
-    })
-  );
+  const perChannelCount = { linkedin: 0, instagram: 0, facebook: 0 };
+  const social_posts = content_plan.map((entry, i) => {
+    const p = prod(i);
+    const n = ++perChannelCount[entry.platform];
+    return {
+      id: `${entry.platform}-${String(n).padStart(2, "0")}`,
+      date: entry.date,
+      platform: entry.platform,
+      pillar_id: entry.pillar_id,
+      headline: `${p.name} im Überblick`,
+      body: `[OFFLINE-TESTTEXT] ${p.desc || input.company.description}`,
+      cta: "Mehr erfahren.",
+      hashtags: entry.platform === "instagram" ? ["#Einblick", "#Team", "#Qualitaet"] : ["#B2B", "#Fachwissen"],
+      visual: {
+        betonung: betonungen[i % betonungen.length],
+        // template/layout/colorway setzen assignLayouts()+assignTemplates() unten — wie im KI-Pfad.
+        headline: p.name,
+        subline: firstSentence(p.benefit || p.desc || "", 90) || company,
+        // Nur zwei gesetzte Picks: testet den Honor-Pick- UND den Rotate-Fill-Zweig.
+        asset_path: i === 0 || i === 4 ? hero : null,
+      },
+      source_refs: [p.url || home].filter(Boolean),
+      risk_flags: ["offline_testmodus"],
+      status: "needs_review",
+    };
+  });
 
   // SEO: Empfehlungen aus den echten Audit-Befunden, Texte fest — testet den
   // vollen Render-Pfad inkl. minItems ohne API. Auffüllen aus "ok"-Checks,
@@ -680,12 +695,22 @@ function buildQa(input, profile, parts, layoutStats, audit) {
   const checks = [];
   const check = (name, passed, details) => checks.push({ name, passed, details });
 
-  check("Neun Social Posts vorhanden", posts.length === 9, `${posts.length} Posts erzeugt.`);
+  check("Zwölf Social Posts vorhanden", posts.length === 12, `${posts.length} Posts erzeugt.`);
 
   const perChannel = ["linkedin", "instagram", "facebook"].map(
     (ch) => posts.filter((p) => p.platform === ch).length
   );
-  check("Je Kanal drei Posts", perChannel.every((n) => n === 3), `linkedin/instagram/facebook: ${perChannel.join("/")}`);
+  check("Je Kanal vier Posts", perChannel.every((n) => n === 4), `linkedin/instagram/facebook: ${perChannel.join("/")}`);
+
+  // Jeder Post sitzt auf einem geplanten Termin (Kalender-Vertrag): passendes
+  // Contentplan-Datum + Kanal. So bleiben Plan und Creatives deckungsgleich.
+  const planSlots = new Set(parts.content_plan.map((e) => `${e.date}|${e.platform}`));
+  const offPlan = posts.filter((p) => !planSlots.has(`${p.date}|${p.platform}`));
+  check(
+    "Posts liegen auf Contentplan-Terminen",
+    offPlan.length === 0,
+    offPlan.length ? `${offPlan.length} Post(s) ohne passenden Plan-Eintrag (date/platform).` : "Alle Posts an Plan-Terminen."
+  );
 
   const pillarIds = new Set([
     ...parts.strategy.content_pillars.map((p) => p.id),
@@ -875,7 +900,7 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
 
     // Call B, C und D brauchen alle nur die Strategie — parallel.
     const [postsPart, seoFlyerPart, pitchPart] = await Promise.all([
-      validatedCall("Social Posts", () => generatePosts(profile, input, strategyPart.strategy), validatePostsPart),
+      validatedCall("Social Posts", () => generatePosts(profile, input, strategyPart.strategy, strategyPart.content_plan), validatePostsPart),
       validatedCall(
         "SEO + Flyer",
         () => generateSeoAndFlyer(profile, input, audit, strategyPart.strategy),
@@ -897,8 +922,12 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
   // Layout, Colorway und Bildverteilung deterministisch — in beiden Modi über
   // denselben Weg, damit --offline das echte Designsystem testet.
   const layoutStats = assignLayouts(parts.social_posts, profile, outDir, input.company.name);
+  // Bild-Vorlagen (KI-Pfad) nach der Bildzuordnung — Foto-Vorlagen nur, wo ein
+  // Bild sitzt. layout/colorway bleiben als HTML-Fallback erhalten.
+  assignTemplates(parts.social_posts, input.company.name);
   console.log(
     `  ✓ Layouts vergeben: ${new Set(parts.social_posts.map((p) => p.visual.layout)).size} Archetypen, ` +
+    `${new Set(parts.social_posts.map((p) => p.visual.template)).size} Vorlagen, ` +
     `${layoutStats.imageSlots} mit Bild (${layoutStats.rotated} automatisch verteilt), Pool: ${layoutStats.poolSize}`
   );
 

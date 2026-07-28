@@ -1,6 +1,7 @@
 /**
  * render.js — Stufe 6: Rendert aus marketing-package.json eine HTML-Vorschau,
- * neun Social-Motive (1080x1080) und Visitenkarten-Entwürfe als PNG.
+ * zwölf Social-Motive (1080x1080, KI-generiert mit HTML-Fallback) und
+ * Visitenkarten-Entwürfe als PNG.
  *
  * Template-basiert: Farben und Fonts kommen aus dem CI-Profil. Extrahierte
  * Font-Namen werden als CSS-Font-Stack gesetzt (mit Fallback); erkannte
@@ -22,6 +23,8 @@ import { channelCards, pillarCards, planRows, seoRows, seoRecs } from "./lib/con
 import { SOCIAL_LAYOUTS } from "./social-layouts.js";
 import { renderDeck } from "./deck.js";
 import { writeLanding } from "./landing.js";
+import { generateImage, hasOpenRouterKey, DEFAULT_IMAGE_MODEL } from "./lib/openrouter-image.js";
+import { buildBrandBlock, buildPostPrompt } from "./lib/social-image-prompt.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -209,6 +212,28 @@ async function screenshotHtml(page, html, file, width, height) {
   await page.screenshot({ path: file, type: "png" });
 }
 
+/**
+ * Referenzbild für die KI-Bildgenerierung: liefert ein Raster-data-URI (PNG/JPEG
+ * /WebP unverändert, SVG per Playwright zu PNG gerastert). Bildmodelle wie Gemini
+ * lehnen SVG als Referenz ab ("Provided image is not valid"), daher der Umweg.
+ * Gibt null zurück, wenn der Pfad nicht auflösbar ist oder das Rastern scheitert.
+ */
+async function rasterRefUri(page, outDir, relativePath, { size = 768, background = "#ffffff" } = {}) {
+  if (!relativePath) return null;
+  const uri = dataUri(outDir, relativePath);
+  if (!uri) return null;
+  if (path.extname(relativePath).toLowerCase() !== ".svg") return uri; // schon Raster
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;width:${size}px;height:${size}px;display:flex;align-items:center;justify-content:center;background:${background}}img{max-width:100%;max-height:100%;object-fit:contain}</style></head><body><img src="${uri}"></body></html>`;
+  try {
+    await page.setViewportSize({ width: size, height: size });
+    await page.setContent(html, { waitUntil: "load" });
+    const buffer = await page.screenshot({ type: "png", clip: { x: 0, y: 0, width: size, height: size } });
+    return `data:image/png;base64,${buffer.toString("base64")}`;
+  } catch {
+    return null; // Rastern fehlgeschlagen → Referenz weglassen, nicht die ganze Generierung kippen.
+  }
+}
+
 async function pdfFromHtml(page, html, file) {
   await page.setContent(html, { waitUntil: "load" });
   await page.evaluate(() => document.fonts?.ready).catch(() => {});
@@ -360,7 +385,7 @@ td{padding:2.6mm 2mm;border-bottom:.2mm solid #e3e6ec}
 
 function reportHtml(input, pkg, renderedFiles, theme, logo) {
   const cardsByPerson = renderedFiles.cards.map((entry) => `<article class="asset"><img src="${escapeHtml(entry.front)}" alt="Visitenkarte ${escapeHtml(entry.person)}"><strong>${escapeHtml(entry.person)}</strong><span>Vorderseite</span></article>`).join("");
-  const socials = renderedFiles.social.map((entry) => `<article class="asset"><img src="${escapeHtml(entry.file)}" alt="${escapeHtml(entry.id)}"><strong>${escapeHtml(entry.platform)} · ${escapeHtml(entry.headline)}</strong><span>${escapeHtml(entry.layout)} · ${escapeHtml(entry.colorway)}</span></article>`).join("");
+  const socials = renderedFiles.social.map((entry) => `<article class="asset"><img src="${escapeHtml(entry.file)}" alt="${escapeHtml(entry.id)}"><strong>${escapeHtml(entry.platform)} · ${escapeHtml(entry.headline)}</strong><span>${escapeHtml(entry.template || entry.layout)} · ${escapeHtml(entry.source === "ai" ? "KI" : "HTML")}</span></article>`).join("");
   // Nur Testläufe tragen ein Badge — echte Kundenausgaben bleiben unmarkiert.
   const modeBadge = pkg.meta.generator_mode === "offline" ? '<span class="badge">OFFLINE-TESTMODUS</span>' : "";
 
@@ -381,7 +406,7 @@ function reportHtml(input, pkg, renderedFiles, theme, logo) {
 
 // ── Orchestrierung ───────────────────────────────────────────────────────
 
-export async function renderPackage(outDir) {
+export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = {}) {
   const profile = readJson(path.join(outDir, "ci-profile.json"));
   const input = readJson(path.join(outDir, "strategy", "marketing-input.json"));
   const pkg = readJson(path.join(outDir, "marketing-package.json"));
@@ -391,6 +416,12 @@ export async function renderPackage(outDir) {
   const renderedDir = ensureDir(path.join(outDir, "rendered"));
   const socialDir = emptyDir(path.join(renderedDir, "social"));
   const cardDir = emptyDir(path.join(renderedDir, "business-cards"));
+
+  // KI-Bildgenerierung ist der Standardweg, sobald ein OpenRouter-Key vorliegt.
+  // Der Brand-Block wird EINMAL gebaut und über alle Motive wiederverwendet.
+  const brandBlock = aiImages ? buildBrandBlock(profile) : null;
+  if (aiImages) console.log(`  ▶ Social-Motive per KI (${DEFAULT_IMAGE_MODEL}), HTML-Renderer als Fallback`);
+  else console.log("  ▶ Social-Motive per HTML-Renderer (kein OpenRouter-Key bzw. --no-ai-images)");
 
   let browser;
   try {
@@ -404,27 +435,63 @@ export async function renderPackage(outDir) {
   const renderedFiles = { social: [], cards: [] };
 
   try {
+    // Logo einmal als Raster-Referenz (SVG-Logos lehnt Gemini sonst ab).
+    const logoRef = aiImages ? await rasterRefUri(page, outDir, input.asset_selection.logo) : null;
+
     for (const post of pkg.social_posts) {
-      // Kein heroDefault-Fallback mehr: assignLayouts() hat Bild-Layouts nur
-      // dort vergeben, wo ein auflösbares Bild existiert. Ein Loch hier wäre
-      // ein Fehler in der Vergabe — und soll auffallen, nicht kaschiert werden.
       const hero = dataUri(outDir, post.visual.asset_path);
-      if (layoutMeta(post.visual.layout)?.needsImage && !hero) {
-        throw new Error(
-          `Post ${post.id}: Layout "${post.visual.layout}" braucht ein Bild, ` +
-          `asset_path ${JSON.stringify(post.visual.asset_path)} ist nicht auflösbar.`
-        );
-      }
       const fileName = `${post.id}.png`;
-      await screenshotHtml(page, socialHtml(post, input.company.short_name, theme, logo, hero), path.join(socialDir, fileName), 1080, 1080);
+      const outFile = path.join(socialDir, fileName);
+      let source = "html";
+
+      // 1) KI-Pfad (Standard): Prompt aus Brand-Block + Vorlage, Logo (+ Foto)
+      //    als Referenzbilder. Scheitert er, fällt GENAU dieser Post sichtbar
+      //    auf den HTML-Renderer zurück — kein stiller Fallback.
+      if (aiImages) {
+        try {
+          // hero existiert nur bei Foto-Vorlagen (assignLayouts koppelt asset_path daran).
+          // Referenzbilder als Raster (SVG → PNG), sonst lehnt das Bildmodell sie ab.
+          const heroRef = await rasterRefUri(page, outDir, post.visual.asset_path);
+          const references = [logoRef, heroRef].filter(Boolean);
+          const prompt = buildPostPrompt(brandBlock, post, { hasReference: Boolean(heroRef) });
+          const { buffer } = await generateImage({ prompt, referenceImages: references });
+          fs.writeFileSync(outFile, buffer);
+          source = "ai";
+        } catch (error) {
+          console.warn(`  ⚠ KI-Bild für ${post.id} fehlgeschlagen (${error.message}) — HTML-Fallback.`);
+          source = "html-fallback";
+        }
+      }
+
+      // 2) HTML-Renderer (Fallback bzw. Standard ohne Key). Bild-Layouts hat
+      //    assignLayouts() nur dort vergeben, wo ein auflösbares Bild existiert.
+      if (source !== "ai") {
+        if (layoutMeta(post.visual.layout)?.needsImage && !hero) {
+          throw new Error(
+            `Post ${post.id}: Fallback-Layout "${post.visual.layout}" braucht ein Bild, ` +
+            `asset_path ${JSON.stringify(post.visual.asset_path)} ist nicht auflösbar.`
+          );
+        }
+        await screenshotHtml(page, socialHtml(post, input.company.short_name, theme, logo, hero), outFile, 1080, 1080);
+      }
+
       renderedFiles.social.push({
         id: post.id,
+        date: post.date,
         platform: post.platform,
         headline: post.headline,
+        template: post.visual.template,
         layout: post.visual.layout,
         colorway: post.visual.colorway,
+        source,
         file: `social/${fileName}`,
       });
+    }
+    const aiCount = renderedFiles.social.filter((s) => s.source === "ai").length;
+    const fallbackCount = renderedFiles.social.filter((s) => s.source === "html-fallback").length;
+    if (aiImages) {
+      console.log(`  ✓ Social-Motive: ${aiCount} per KI, ${fallbackCount} per HTML-Fallback`);
+      if (fallbackCount) renderedFiles.socialWarnings = [`${fallbackCount} Motiv(e) per HTML-Fallback statt KI generiert (siehe Konsolen-Log).`];
     }
 
     // Tagline aus Call C; alte Pakete fallen auf Claim bzw. den früheren Fixtext zurück.
@@ -506,10 +573,12 @@ export async function renderPackage(outDir) {
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const outDir = process.argv[2];
   if (!outDir) {
-    console.error("Nutzung: node render.js output/<firmen-slug>");
+    console.error("Nutzung: node render.js output/<firmen-slug> [--no-ai-images]");
     process.exit(1);
   }
-  renderPackage(outDir).catch((error) => {
+  // --no-ai-images erzwingt den HTML-Renderer (Tests/kein API-Verbrauch).
+  const options = process.argv.includes("--no-ai-images") ? { aiImages: false } : {};
+  renderPackage(outDir, options).catch((error) => {
     console.error("Rendering fehlgeschlagen:", error.message);
     process.exit(1);
   });
