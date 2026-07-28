@@ -16,6 +16,7 @@ import { readJson, writeJson, asArray } from "./lib/io.js";
 import { createValidator, assertValid } from "./lib/validate.js";
 import { cleanWhitespace, includesAny, stripLegalSuffix } from "./lib/text.js";
 import { auditSite } from "./lib/seo-audit.js";
+import { resolveLogo, resolveLogoVarianten } from "./lib/logo.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const schemaFile = path.join(here, "schemas", "marketing-input.schema.json");
@@ -246,6 +247,10 @@ export function deriveMarketingInput(outDir) {
 
   // Assets: Bilder kommen bereits größensortiert aus dem Crawl.
   const bilder = asArray(profile.assets?.bilder).map((b) => (typeof b === "string" ? { pfad: b } : b));
+  // Logo NICHT einfach [0] — das ist in DOM-Reihenfolge oft ein Header-Icon.
+  // resolveLogo() zieht die vom LLM erkannte primaer_url heran (siehe lib/logo.js).
+  const logo = resolveLogo(profile, outDir);
+  const logoVarianten = resolveLogoVarianten(profile, outDir, logo);
   const input = {
     meta: {
       created_at: new Date().toISOString(),
@@ -280,7 +285,9 @@ export function deriveMarketingInput(outDir) {
     content_pillars: derivePillars(profile),
     people,
     asset_selection: {
-      logo: asArray(profile.assets?.logo)[0] || null,
+      logo: logo?.pfad ?? null,
+      logo_source: logo?.grund ?? "kein_logo",
+      ...logoVarianten,
       hero_image: bilder[0]?.pfad || null,
       screenshots: asArray(profile.assets?.screenshots).slice(0, 3),
     },
@@ -300,6 +307,11 @@ export function deriveMarketingInput(outDir) {
   const file = writeJson(path.join(outDir, "strategy", "marketing-input.json"), input);
   console.log(`✔ Marketing-Eingabe erstellt: ${file}`);
   console.log(`  ${people.length} Person(en) aus dem Profil, ${facts.length} Fakten (davon ${asArray(profile.firma?.belege).length} mit Beleg); Primärkanal: ${input.channel_scores[0].channel}`);
+  const logoMasse = logo?.kandidat?.breite && logo?.kandidat?.hoehe ? ` ${logo.kandidat.breite}×${logo.kandidat.hoehe}` : "";
+  console.log(`  Logo: ${logo?.pfad ?? "keins gefunden"}${logoMasse} (Auswahl: ${input.asset_selection.logo_source})`);
+  if (input.asset_selection.logo_source === "fallback_erstes") {
+    console.warn("  ⚠ Logo nur per Fallback gewählt (keine primaer_url-Zuordnung, keine Wortmarken-Proportion) — bitte prüfen.");
+  }
   return input;
 }
 

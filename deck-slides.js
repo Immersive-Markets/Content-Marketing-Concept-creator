@@ -158,7 +158,16 @@ function coverSlide(ctx) {
   const now = new Date();
   const edition = `EDITION ${String(now.getMonth() + 1).padStart(2, "0")} · ${now.getFullYear()}`;
   const dateLabel = new Intl.DateTimeFormat("de-DE", { day: "numeric", month: "long", year: "numeric" }).format(now).toUpperCase();
-  const logoImg = logo ? `<img src="${logo}" alt="${esc(input.company.short_name)}" style="height:46px;display:block;filter:brightness(0) invert(1)">` : "";
+  // Dunkle Deckfläche: `logo` ist bereits die Dunkel-Fassung aus lib/logo.js.
+  // Der Aufhell-Filter kommt nur noch, wenn keine echte helle Fassung existiert
+  // und die Datei ein SVG ist — bei Rastergrafiken stattdessen die weiße Platte,
+  // sonst wird aus dem Logo ein massiver Block.
+  const logoStil = `height:46px;display:block;filter:${ctx.theme?.logoOnDark ?? "brightness(0) invert(1)"}`;
+  const logoImg = logo
+    ? (ctx.theme?.logoDarkPlate
+        ? `<span style="display:inline-flex;background:#fff;border-radius:10px;padding:8px 12px"><img src="${logo}" alt="${esc(input.company.short_name)}" style="${logoStil}"></span>`
+        : `<img src="${logo}" alt="${esc(input.company.short_name)}" style="${logoStil}">`)
+    : "";
   return slide("Deckblatt", `Pitch-Einstieg: kurz vorstellen (${imBrand.person.name}, ${imBrand.brand.name}), dann die Leitidee setzen. Nicht das ganze Deck ankündigen, nur den roten Faden.`,
     `${INK_SLIDE};justify-content:space-between`,
     `    <div style="position:absolute;top:0;right:0;width:520px;height:100%;background:linear-gradient(90deg,transparent,rgba(201,242,74,0.04));pointer-events:none"></div>
@@ -184,10 +193,11 @@ function coverSlide(ctx) {
 }
 
 function tocSlide(ctx, chapters) {
-  // Spaltenweise Lesefolge wie im Template: 01,05 / 02,06 / 03,07 / 04,08.
-  const order = [0, 4, 1, 5, 2, 6, 3, 7];
-  const rows = order.map((idx) => {
-    const ch = chapters[idx];
+  // Die Umordnung macht `grid-auto-flow:column` unten: bei vier Zeilen füllt es
+  // Spalte 1 mit 01–04 und Spalte 2 mit 05–08. Hier deshalb strikt in
+  // Kapitelreihenfolge ausgeben — ein zusätzliches order-Array wäre eine zweite
+  // Transposition und drehte die linke Spalte auf 01,05,02,06.
+  const rows = chapters.map((ch, idx) => {
     const num = idx === 0
       ? `<span style="font-family:var(--fx);font-weight:800;font-size:40px;color:var(--lime);-webkit-text-stroke:1px var(--moss);min-width:74px">01</span>`
       : `<span style="font-family:var(--fx);font-weight:800;font-size:40px;color:var(--ink);min-width:74px">${String(idx + 1).padStart(2, "0")}</span>`;

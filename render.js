@@ -19,6 +19,7 @@ import QRCode from "qrcode";
 import { readJson, writeText, ensureDir, emptyDir, asArray } from "./lib/io.js";
 import { slugify, escapeHtml } from "./lib/text.js";
 import { layoutMeta } from "./lib/layout.js";
+import { logoNeedsDarkening } from "./lib/logo.js";
 import { channelCards, pillarCards, planRows, seoRows, seoRecs } from "./lib/content-sections.js";
 import { SOCIAL_LAYOUTS } from "./social-layouts.js";
 import { renderDeck } from "./deck.js";
@@ -122,15 +123,54 @@ function tint(hex, amount) {
 }
 
 /**
+ * Buntheit als HSV-Sättigung (0–1): (max − min) / max.
+ *
+ * Bewusst nicht die HSL-Sättigung — die schießt bei fast weißen Tönen nach oben
+ * (#fdeee6 kommt dort auf 0,85, obwohl das ein blasses Creme ist) und würde
+ * harmlose Pastellflächen aussperren. Über max normiert liegt derselbe Ton bei
+ * 0,09, ein Neongrün dagegen bei 1,0.
+ */
+function saturation(hex) {
+  const rgb = rgbOf(hex);
+  if (!rgb) return 0;
+  const max = Math.max(...rgb);
+  const min = Math.min(...rgb);
+  return max === 0 ? 0 : (max - min) / max;
+}
+
+/**
+ * Taugt eine Farbe als 1080x1080-Vollfläche?
+ *
+ * Nein, wenn sie hochchromatisch UND hell ist — das ist die Signatur der
+ * Neon-CTA-Farben (Vetter #bfff00, sipgate #deff00), die als Vollfläche wie ein
+ * Fehldruck wirken. Bewusst UND, nicht ODER: ein tiefes Markenrot (#cc0000,
+ * Sättigung 1,0 / Luminanz 0,13) oder ein Pastellblau (#8ed1fc, Sättigung 0,95 /
+ * Luminanz 0,58) sind vollflächig völlig in Ordnung; eine ODER-Verknüpfung
+ * hätte über die Hälfte aller Bestandsprofile ausgesperrt.
+ */
+function taugtAlsFlaeche(hex, theme) {
+  if (saturation(hex) > 0.6 && relLuminance(hex) > 0.65) return false;
+  // Ein Akzent, der sich vom Hintergrund nicht abhebt, macht aus dem
+  // "akzent"-Colorway eine Kopie von "hell" (z.B. #ffffff auf weißem Grund).
+  if (contrast(hex, theme.background) < 1.5) return false;
+  return true;
+}
+
+/**
  * Löst einen Colorway zu konkreten Farben auf. Der Akzent muss sich sichtbar
  * vom Primärton abheben, sonst ist der "akzent"-Colorway nur ein zweites
  * "dunkel" — genau der Effekt, der die Motive bisher gleich aussehen ließ.
+ *
+ * Der abhebende Akzent wird aber nur dann zur FLÄCHE, wenn er das verträgt.
+ * Sonst bleibt er Akzentelement (Balken, Chips) und die Fläche wird ein
+ * aufgehellter Primärton.
  */
 function paletteFor(colorway, theme) {
   const abhebend = theme.accents.find((hex) => contrast(hex, theme.primary) >= 3) ?? null;
+  const flaechentauglich = abhebend && taugtAlsFlaeche(abhebend, theme) ? abhebend : null;
   const surface =
     colorway === "hell" ? theme.background
-    : colorway === "akzent" ? (abhebend ?? tint(theme.primary, 0.88))
+    : colorway === "akzent" ? (flaechentauglich ?? tint(theme.primary, 0.88))
     : theme.primary;
   const ink = inkOn(surface, theme.text);
   // Der Akzent auf der Fläche muss ebenfalls tragen (Balken, Kreise, Pillen).
@@ -140,30 +180,18 @@ function paletteFor(colorway, theme) {
   // Textfarbe, die AUF dem Akzent trägt (für CTA-Chips) — nicht identisch mit ink,
   // das gegen die Fläche rechnet.
   const ctaInk = inkOn(accent, theme.text);
-  return { surface, ink, accent, ctaInk, logoFilter: ink === "#ffffff" ? "brightness(0) invert(1)" : "brightness(0)" };
+  // Sagt den Archetypen, ob der Akzent großflächige Elemente verträgt
+  // (Scheiben, Blöcke) oder nur schmale (Balken, Chips) — der Flächendeckel.
+  const accentFlaechig = taugtAlsFlaeche(accent, theme);
+  return {
+    surface, ink, accent, ctaInk, accentFlaechig,
+    logoFilter: ink === "#ffffff" ? "brightness(0) invert(1)" : "brightness(0)",
+  };
 }
 
 function logoMarkup(logo, alt, className = "logo") {
   if (!logo) return `<div class="${className} logo-text">${escapeHtml(alt)}</div>`;
   return `<img class="${className}" src="${logo}" alt="${escapeHtml(alt)}">`;
-}
-
-/**
- * Erkennt (fast) weiße SVG-Logos — die sind für dunkle Website-Header
- * gezeichnet und wären auf weißen Druckflächen (Briefbogen, Flyer-Kopf,
- * Visitenkarten-Vorderseite) unsichtbar. Solche Logos werden dort per
- * brightness(0) als dunkle Silhouette gerendert.
- */
-function logoNeedsDarkening(outDir, relativePath) {
-  if (!relativePath || !relativePath.toLowerCase().endsWith(".svg")) return false;
-  const file = path.resolve(outDir, relativePath);
-  if (!fs.existsSync(file)) return false;
-  const svg = fs.readFileSync(file, "utf8");
-  const colors = [...svg.matchAll(/(?:fill|stroke|stop-color)\s*[:=]\s*["']?(#[0-9a-f]{3,6}\b|white)/gi)]
-    .map((m) => (m[1].toLowerCase() === "white" ? "#ffffff" : m[1]));
-  if (!colors.length) return false; // ohne Farbangaben rendert SVG schwarz
-  const light = colors.filter((hex) => relLuminance(hex) > 0.75).length;
-  return light / colors.length >= 0.5;
 }
 
 // ── Social-Motiv (1080x1080) ─────────────────────────────────────────────
@@ -173,7 +201,7 @@ function logoNeedsDarkening(outDir, relativePath) {
  * kein Plattform-Label mehr — das war ein Render-Artefakt, das keine Agentur
  * ins Creative brennt; der Report labelt jedes Motiv ohnehin.
  */
-function socialHtml(post, company, theme, logo, hero) {
+function socialHtml(post, company, theme, logos, hero) {
   const layout = post.visual?.layout;
   const render = SOCIAL_LAYOUTS[layout];
   if (!render) {
@@ -183,7 +211,16 @@ function socialHtml(post, company, theme, logo, hero) {
     );
   }
   const palette = paletteFor(post.visual.colorway, theme);
-  return render({ post, company, theme, logo, hero, ...palette });
+  // Erst hier steht fest, ob die Fläche hell oder dunkel ist — entsprechend
+  // die passende Logo-Fassung. logoPlatte sagt dem Layout, ob die weiße Platte
+  // wirklich nötig ist (Raster ohne helle Gegenfassung) oder nicht.
+  const aufDunkel = palette.ink === "#ffffff";
+  const logo = (aufDunkel ? logos.dunkel : logos.hell) ?? logos.hell ?? logos.dunkel;
+  return render({
+    post, company, theme, logo, hero, ...palette,
+    logoFilter: aufDunkel ? theme.logoOnDark : theme.logoOnLight,
+    logoPlatte: aufDunkel && theme.logoDarkPlate,
+  });
 }
 
 // ── Visitenkarte (85x55mm-Proportion, 1050x680) ──────────────────────────
@@ -201,7 +238,7 @@ function businessCardFrontHtml(card, theme, logo) {
 
 function businessCardBackHtml(card, theme, logo, qrData, tagline) {
   return `<!doctype html><html><head><meta charset="utf-8">${theme.fontLinks}<style>
-*{box-sizing:border-box}html,body{margin:0;width:1050px;height:680px;overflow:hidden;font-family:${theme.bodyFont};background:${theme.primary};color:#fff}.card{width:1050px;height:680px;position:relative;padding:70px 78px;background:radial-gradient(circle at 80% 20%,${theme.secondary}99,transparent 36%),${theme.primary}}.logo{max-width:160px;max-height:120px;filter:brightness(0) invert(1)}.logo-text{font-size:34px;font-weight:800}.message{position:absolute;left:78px;bottom:90px;width:610px;font-family:${theme.headingFont};font-size:48px;line-height:1.08;letter-spacing:-.02em}.qr{position:absolute;right:75px;bottom:75px;width:210px;height:210px;background:#fff;border-radius:18px;padding:14px}.qr img{width:100%;height:100%}.note{position:absolute;right:75px;bottom:42px;width:210px;text-align:center;font-size:14px;opacity:.82}.accent{position:absolute;right:0;top:0;width:22px;height:680px;background:${theme.accent}}
+*{box-sizing:border-box}html,body{margin:0;width:1050px;height:680px;overflow:hidden;font-family:${theme.bodyFont};background:${theme.primary};color:#fff}.card{width:1050px;height:680px;position:relative;padding:70px 78px;background:radial-gradient(circle at 80% 20%,${theme.secondary}99,transparent 36%),${theme.primary}}.logo{max-width:160px;max-height:120px;filter:${theme.logoOnDark}${theme.logoDarkPlate ? ";background:#fff;border-radius:14px;padding:12px 16px" : ""}}.logo-text{font-size:34px;font-weight:800}.message{position:absolute;left:78px;bottom:90px;width:610px;font-family:${theme.headingFont};font-size:48px;line-height:1.08;letter-spacing:-.02em}.qr{position:absolute;right:75px;bottom:75px;width:210px;height:210px;background:#fff;border-radius:18px;padding:14px}.qr img{width:100%;height:100%}.note{position:absolute;right:75px;bottom:42px;width:210px;text-align:center;font-size:14px;opacity:.82}.accent{position:absolute;right:0;top:0;width:22px;height:680px;background:${theme.accent}}
 </style></head><body><div class="card"><div class="accent"></div>${logoMarkup(logo, card.company_name)}<div class="message">${escapeHtml(card.company_name)}<br><span style="color:${theme.accent}">${escapeHtml(tagline)}</span></div><div class="qr"><img src="${qrData}" alt="QR-Code"></div><div class="note">Website öffnen</div></div></body></html>`;
 }
 
@@ -400,7 +437,7 @@ function reportHtml(input, pkg, renderedFiles, theme, logo) {
   const deckSection = renderedFiles.deck ? `<section class="container"><h2>Pitch-Deck</h2><div class="notice"><strong>Marketingkonzept ${escapeHtml(input.company.short_name)}</strong><p>${renderedFiles.deck.slides} Folien im Immersive-Markets-Layout — als interaktive Präsentation und als PDF.</p><a class="dl" href="${escapeHtml(renderedFiles.deck.html)}">Deck öffnen</a> <a class="dl" href="${escapeHtml(renderedFiles.deck.pdf)}" download>PDF herunterladen</a></div></section>` : "";
 
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Marketing Starter Kit – ${escapeHtml(input.company.short_name)}</title>${theme.fontLinks}<style>
-:root{--primary:${theme.primary};--secondary:${theme.secondary};--accent:${theme.accent};--bg:${theme.background};--text:${theme.text}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:${theme.bodyFont};line-height:1.5}h1,h2,h3{font-family:${theme.headingFont}}.hero{background:var(--primary);color:#fff;padding:72px max(24px,calc((100vw - 1180px)/2));display:grid;grid-template-columns:1fr auto;gap:50px;align-items:center}.hero img{max-width:130px;max-height:90px;filter:brightness(0) invert(1)}.hero h1{font-size:54px;line-height:1.05;margin:20px 0}.hero p{font-size:22px;max-width:760px}.badge{display:inline-block;background:var(--accent);color:var(--primary);padding:9px 14px;border-radius:999px;font-weight:800}.container{max-width:1180px;margin:auto;padding:55px 24px}h2{font-size:36px;margin:0 0 24px}h3{font-size:25px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}.metric,.pillar,.notice{background:#fff;border-radius:22px;padding:25px;box-shadow:0 10px 35px #00145012}.metric span{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--secondary)}.metric strong{display:block;font-size:29px;text-transform:capitalize;margin:5px 0}.pillar strong{font-size:21px}.asset-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}.asset{background:#fff;border-radius:22px;padding:14px;box-shadow:0 10px 35px #00145012}.asset img{display:block;width:100%;border-radius:15px;margin-bottom:12px}.asset strong,.asset span{display:block}.asset span{font-size:13px;color:#667296;margin-top:4px}.table-wrap{overflow:auto;background:#fff;border-radius:22px;padding:18px;box-shadow:0 10px 35px #00145012}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:13px;border-bottom:1px solid #e5e7ee;vertical-align:top}th{color:var(--secondary);font-size:13px;text-transform:uppercase;letter-spacing:.06em}.notice{border-left:8px solid var(--accent)}footer{background:var(--primary);color:#fff;padding:35px;text-align:center}.lead{font-size:19px;max-width:900px;margin:0 0 24px}.pill{display:inline-block;padding:4px 12px;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap}.pill-ok{background:#e3f6ec;color:#12804a}.pill-teilweise{background:#fdf0dd;color:#a8560a}.pill-fehlt{background:#fde4e4;color:#b02020}.pill-prio-hoch{background:#fde4e4;color:#b02020}.pill-prio-mittel{background:#fdf0dd;color:#a8560a}.pill-prio-niedrig{background:#e8ecf5;color:#42506e}.rec-head{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}.tag{font-size:12px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;color:var(--secondary)}h3{margin:34px 0 18px}.dl{display:inline-block;margin-top:10px;padding:9px 16px;background:var(--primary);color:#fff;border-radius:10px;text-decoration:none;font-weight:700;font-size:14px}@media(max-width:850px){.grid,.asset-grid{grid-template-columns:1fr}.hero{grid-template-columns:1fr}.hero h1{font-size:40px}}
+:root{--primary:${theme.primary};--secondary:${theme.secondary};--accent:${theme.accent};--bg:${theme.background};--text:${theme.text}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:${theme.bodyFont};line-height:1.5}h1,h2,h3{font-family:${theme.headingFont}}.hero{background:var(--primary);color:#fff;padding:72px max(24px,calc((100vw - 1180px)/2));display:grid;grid-template-columns:1fr auto;gap:50px;align-items:center}.hero img{max-width:130px;max-height:90px;filter:${theme.logoOnDark}${theme.logoDarkPlate ? ";background:#fff;border-radius:12px;padding:10px 14px" : ""}}.hero h1{font-size:54px;line-height:1.05;margin:20px 0}.hero p{font-size:22px;max-width:760px}.badge{display:inline-block;background:var(--accent);color:var(--primary);padding:9px 14px;border-radius:999px;font-weight:800}.container{max-width:1180px;margin:auto;padding:55px 24px}h2{font-size:36px;margin:0 0 24px}h3{font-size:25px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}.metric,.pillar,.notice{background:#fff;border-radius:22px;padding:25px;box-shadow:0 10px 35px #00145012}.metric span{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--secondary)}.metric strong{display:block;font-size:29px;text-transform:capitalize;margin:5px 0}.pillar strong{font-size:21px}.asset-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}.asset{background:#fff;border-radius:22px;padding:14px;box-shadow:0 10px 35px #00145012}.asset img{display:block;width:100%;border-radius:15px;margin-bottom:12px}.asset strong,.asset span{display:block}.asset span{font-size:13px;color:#667296;margin-top:4px}.table-wrap{overflow:auto;background:#fff;border-radius:22px;padding:18px;box-shadow:0 10px 35px #00145012}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:13px;border-bottom:1px solid #e5e7ee;vertical-align:top}th{color:var(--secondary);font-size:13px;text-transform:uppercase;letter-spacing:.06em}.notice{border-left:8px solid var(--accent)}footer{background:var(--primary);color:#fff;padding:35px;text-align:center}.lead{font-size:19px;max-width:900px;margin:0 0 24px}.pill{display:inline-block;padding:4px 12px;border-radius:999px;font-size:13px;font-weight:700;white-space:nowrap}.pill-ok{background:#e3f6ec;color:#12804a}.pill-teilweise{background:#fdf0dd;color:#a8560a}.pill-fehlt{background:#fde4e4;color:#b02020}.pill-prio-hoch{background:#fde4e4;color:#b02020}.pill-prio-mittel{background:#fdf0dd;color:#a8560a}.pill-prio-niedrig{background:#e8ecf5;color:#42506e}.rec-head{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}.tag{font-size:12px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;color:var(--secondary)}h3{margin:34px 0 18px}.dl{display:inline-block;margin-top:10px;padding:9px 16px;background:var(--primary);color:#fff;border-radius:10px;text-decoration:none;font-weight:700;font-size:14px}@media(max-width:850px){.grid,.asset-grid{grid-template-columns:1fr}.hero{grid-template-columns:1fr}.hero h1{font-size:40px}}
 </style></head><body><header class="hero"><div>${modeBadge}<h1>Marketing Starter Kit<br>${escapeHtml(input.company.short_name)}</h1><p>${escapeHtml(pkg.strategy.executive_summary)}</p></div>${logo ? `<img src="${logo}" alt="${escapeHtml(input.company.name)}">` : ""}</header><main><section class="container"><h2>Empfohlene Kanalstrategie</h2><div class="grid">${channelCards(pkg)}</div></section><section class="container"><h2>Content-Schwerpunkte</h2><div class="grid">${pillarCards(pkg)}</div></section><section class="container"><h2>4-Wochen-Contentplan</h2><div class="table-wrap"><table><thead><tr><th>Datum</th><th>Kanal</th><th>Thema</th><th>Format</th><th>CTA</th></tr></thead><tbody>${planRows(pkg)}</tbody></table></div></section>${seoSection}<section class="container"><h2>Social-Media-Motive</h2><div class="asset-grid">${socials}</div></section><section class="container"><h2>Visitenkarten-Entwürfe</h2><div class="asset-grid">${cardsByPerson || '<div class="notice">Keine Person im Impressum sicher erkannt.</div>'}</div></section>${flyerSection}${printSection}${deckSection}</main><footer>Marketing Starter Kit · ${escapeHtml(input.company.name)}</footer></body></html>`;
 }
 
@@ -411,8 +448,22 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
   const input = readJson(path.join(outDir, "strategy", "marketing-input.json"));
   const pkg = readJson(path.join(outDir, "marketing-package.json"));
   const theme = themeFromProfile(profile);
-  theme.logoOnLight = logoNeedsDarkening(outDir, input.asset_selection.logo) ? "brightness(0)" : "none";
-  const logo = dataUri(outDir, input.asset_selection.logo);
+
+  // Hell/Dunkel-Fassung kommt aus derive.js (lib/logo.js). Liegt eine echte
+  // Gegenfassung vor, wird sie benutzt statt gefiltert — ein CSS-Filter macht
+  // aus einem mehrfarbigen Logo immer nur eine Silhouette. `asset_selection`
+  // aus älteren Läufen kennt die Felder nicht: dann greift der alte Weg.
+  const sel = input.asset_selection;
+  const altLauf = sel.logo_hell === undefined;
+  theme.logoOnLight = altLauf
+    ? (logoNeedsDarkening(outDir, sel.logo) ? "brightness(0)" : "none")
+    : sel.logo_hell_filter;
+  theme.logoOnDark = altLauf ? "brightness(0) invert(1)" : sel.logo_dunkel_filter;
+  theme.logoDarkPlate = altLauf ? true : Boolean(sel.logo_dunkel_platte);
+  const logoHell = dataUri(outDir, altLauf ? sel.logo : sel.logo_hell);
+  const logoDunkel = dataUri(outDir, altLauf ? sel.logo : sel.logo_dunkel);
+  // Referenzbild für die KI und Fälle ohne Flächenbezug: das gewählte Logo selbst.
+  const logo = dataUri(outDir, sel.logo);
   const renderedDir = ensureDir(path.join(outDir, "rendered"));
   const socialDir = emptyDir(path.join(renderedDir, "social"));
   const cardDir = emptyDir(path.join(renderedDir, "business-cards"));
@@ -472,7 +523,7 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
             `asset_path ${JSON.stringify(post.visual.asset_path)} ist nicht auflösbar.`
           );
         }
-        await screenshotHtml(page, socialHtml(post, input.company.short_name, theme, logo, hero), outFile, 1080, 1080);
+        await screenshotHtml(page, socialHtml(post, input.company.short_name, theme, { hell: logoHell, dunkel: logoDunkel }, hero), outFile, 1080, 1080);
       }
 
       renderedFiles.social.push({
@@ -499,8 +550,8 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
     for (const card of pkg.business_cards) {
       const base = slugify(card.person_name);
       const qrData = await QRCode.toDataURL(card.qr_target, { margin: 1, width: 420, errorCorrectionLevel: "M" });
-      await screenshotHtml(page, businessCardFrontHtml(card, theme, logo), path.join(cardDir, `${base}-front.png`), 1050, 680);
-      await screenshotHtml(page, businessCardBackHtml(card, theme, logo, qrData, cardTagline), path.join(cardDir, `${base}-back.png`), 1050, 680);
+      await screenshotHtml(page, businessCardFrontHtml(card, theme, logoHell), path.join(cardDir, `${base}-front.png`), 1050, 680);
+      await screenshotHtml(page, businessCardBackHtml(card, theme, logoDunkel, qrData, cardTagline), path.join(cardDir, `${base}-back.png`), 1050, 680);
       renderedFiles.cards.push({ person: card.person_name, front: `business-cards/${base}-front.png`, back: `business-cards/${base}-back.png` });
     }
 
@@ -509,7 +560,7 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
     if (pkg.flyer) {
       const flyerDir = emptyDir(path.join(renderedDir, "flyer"));
       const qrData = await QRCode.toDataURL(pkg.flyer.qr_target, { margin: 1, width: 420, errorCorrectionLevel: "M" });
-      const html = flyerHtml(pkg.flyer, theme, logo, qrData);
+      const html = flyerHtml(pkg.flyer, theme, logoHell, qrData);
       await pdfFromHtml(page, html, path.join(flyerDir, "flyer-a4.pdf"));
       await screenshotHtml(page, html, path.join(flyerDir, "flyer-preview.png"), A4_PX.width, A4_PX.height);
       renderedFiles.flyer = { pdf: "flyer/flyer-a4.pdf", preview: "flyer/flyer-preview.png" };
@@ -517,10 +568,10 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
 
     if (pkg.stationery) {
       const printDir = emptyDir(path.join(renderedDir, "print"));
-      const briefHtml = briefbogenHtml(pkg.stationery, theme, logo);
+      const briefHtml = briefbogenHtml(pkg.stationery, theme, logoHell);
       await pdfFromHtml(page, briefHtml, path.join(printDir, "briefbogen-a4.pdf"));
       await screenshotHtml(page, briefHtml, path.join(printDir, "briefbogen-preview.png"), A4_PX.width, A4_PX.height);
-      const invoiceHtml = rechnungHtml(pkg.stationery, theme, logo);
+      const invoiceHtml = rechnungHtml(pkg.stationery, theme, logoHell);
       await pdfFromHtml(page, invoiceHtml, path.join(printDir, "rechnung-vorlage-a4.pdf"));
       await screenshotHtml(page, invoiceHtml, path.join(printDir, "rechnung-preview.png"), A4_PX.width, A4_PX.height);
       renderedFiles.print = {
@@ -538,7 +589,7 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
         console.log(`  ℹ im-brand.json: ${missingIm.join(", ")} noch nicht ausgefüllt – Kontaktfolie zeigt Platzhalter.`);
       }
       const auditMeta = readJson(path.join(outDir, "strategy", "seo-audit.json"), null)?.meta ?? null;
-      renderedFiles.deck = await renderDeck(outDir, page, { pkg, profile, input, theme, imBrand, logo, auditMeta });
+      renderedFiles.deck = await renderDeck(outDir, page, { pkg, profile, input, theme, imBrand, logo: logoDunkel, auditMeta });
     }
   } finally {
     await page.close();
@@ -546,13 +597,13 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
   }
 
   const reportFile = path.join(renderedDir, "marketing-starter-kit.html");
-  writeText(reportFile, reportHtml(input, pkg, renderedFiles, theme, logo));
+  writeText(reportFile, reportHtml(input, pkg, renderedFiles, theme, logoDunkel));
   writeText(path.join(renderedDir, "render-manifest.json"), `${JSON.stringify(renderedFiles, null, 2)}\n`);
 
   // Landingpage als letzter Schritt — reines Packaging der Render-Ausgaben.
   if (pkg.flyer) {
     const imBrand = readJson(path.join(here, "im-brand.json"), IM_BRAND_DEFAULTS);
-    renderedFiles.landing = await writeLanding(outDir, { pkg, input, imBrand, logoFile: input.asset_selection.logo }, renderedFiles);
+    renderedFiles.landing = await writeLanding(outDir, { pkg, input, imBrand, logoFile: (altLauf ? sel.logo : sel.logo_dunkel), logoPlatte: theme.logoDarkPlate, logoFilter: theme.logoOnDark }, renderedFiles);
     console.log(`  ➜ Landing-Ordner: ${path.join(outDir, "landing")} (upload-fertig; Deck-Embed braucht gehostetes Netz)`);
   }
 
