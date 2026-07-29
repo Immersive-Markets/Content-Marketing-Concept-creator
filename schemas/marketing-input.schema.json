@@ -105,9 +105,19 @@
     "asset_selection": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["logo", "hero_image", "screenshots"],
+      "required": ["logo", "logo_source", "hero_image", "screenshots"],
       "properties": {
         "logo": { "type": ["string", "null"] },
+        "logo_source": {
+          "type": "string",
+          "enum": ["primaer_url", "variante", "heuristik_wortmarke", "fallback_erstes", "kein_logo"],
+          "description": "Warum genau dieses Asset gewählt wurde. 'fallback_erstes' heißt: keine Information, erstes Asset — der QA-Check schlägt darauf an."
+        },
+        "logo_hell": { "type": ["string", "null"], "description": "Logo-Fassung für HELLE Flächen" },
+        "logo_hell_filter": { "type": "string" },
+        "logo_dunkel": { "type": ["string", "null"], "description": "Logo-Fassung für DUNKLE Flächen" },
+        "logo_dunkel_filter": { "type": "string" },
+        "logo_dunkel_platte": { "type": "boolean", "description": "true = auf dunklem Grund ist die weiße Platte nötig (Raster ohne helle Gegenfassung)" },
         "hero_image": { "type": ["string", "null"] },
         "screenshots": { "type": "array", "items": { "type": "string" } }
       }

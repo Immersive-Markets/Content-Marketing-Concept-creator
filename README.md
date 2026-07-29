@@ -191,7 +191,7 @@ output/{firmen-slug}/
   rendered/
     marketing-starter-kit.html
     render-manifest.json
-    social/*.png             ← 9 Motive, 1080x1080
+    social/*.png             ← 12 Motive, 1080x1080
     business-cards/*.png     ← Vorder-/Rückseite pro Person
   assets/  html/             ← wie bisher (Logos, Bilder, Screenshots, Roh-HTML)
 ```
@@ -202,12 +202,17 @@ output/{firmen-slug}/
 - **`firma.personen[]`:** Geschäftsführung/Ansprechpersonen mit wörtlichem `textbeleg` und `quelle_url`. Kontaktdaten werden **niemals** aus Namensmustern konstruiert.
 - **`firma.belege[]`:** Quellenbelege (wörtliches Zitat + URL) für jede faktische Aussage (Zahlen, Zertifikate, USPs). Downstream gilt: Zahlen nur verwenden, wenn belegt.
 - **`assets.bilder[]`:** Objekte mit `pfad`, `quelle_url`, `quelle_seite`, `alt_text`, `breite`, `hoehe` statt bloßer Pfade.
+- **`assets.logo[]`:** ebenfalls Objekte (`pfad`, `quelle_url`, `quelle_seite`, `alt_text`, `breite`, `hoehe`, `rolle`). Erst die `quelle_url` erlaubt es, die vom LLM erkannte `visual_identity.logo.primaer_url` einer heruntergeladenen Datei zuzuordnen — vorher war die Logowahl schlicht `assets.logo[0]`, also das erste Fundstück in DOM-Reihenfolge. Altbestände hebt `tools/backfill-logos.mjs` ohne Re-Crawl auf dieses Format.
 
 ## Technik-Notizen
 
 - **Structured Outputs** (`output_config.format`) erzwingen schema-konformes JSON direkt bei der Generierung — der frühere tolerante Parser und der Reparatur-Call sind entfallen. AJV bleibt als zweite Schicht für Constraints, die die API nicht prüft (`minItems`, `minimum`, …).
 - **Union-Limit:** Structured Outputs erlaubt max. 16 Union-Typen (z.B. `["string","null"]`) pro Schema. `lib/llm.js` entfernt Nullables deshalb für die API (`denullifySchema`) und normalisiert die `""`/`0`-Sentinels im Ergebnis zurück zu `null` (`emptyToNull`).
 - **Prompt-Injection:** Alle Systemprompts, die Website-Inhalte sehen, enthalten die Untrusted-Data-Regel (`lib/llm.js`).
+- **Logowahl** (`lib/logo.js`): `resolveLogo()` ordnet `visual_identity.logo.primaer_url` über `quelle_url` einer Datei zu, sonst greift die Wortmarken-Heuristik (Seitenverhältnis ≥ 1,8, größte Fläche). Der Auswahlgrund steht in `asset_selection.logo_source`; entscheidet nur die letzte Stufe, schlägt der QA-Check `Logo aufgelöst` an. Hell-/Dunkel-Fassungen werden bevorzugt als eigene Dateien genutzt statt per Filter erzeugt.
+- **Bildpool** (`lib/layout.js`): `imagePool()` schließt Fremdmarken aus (Marken-Marker in Pfad/alt_text, eigene Namenstokens vorher entfernt), dazu SVG, Kleinstbilder und extreme Proportionen. Die Fundseiten-Kategorie ist bewusst nur ein Signal für den Prompt, kein Ausschluss — „Referenzen" heißt beim Ingenieurbüro eigene Projektfotos und beim Sensorhersteller Kundenlogos. Alle Ausschlüsse stehen mit Grund in `qa-report.json` unter `bildpool`.
+- **Bild-Katalog** (Vision-Call, Haiku): vor der Post-Generierung beurteilt ein günstiger Vision-Call jedes Poolbild (`brauchbar`, `motiv`, `eignung`, `qualitaet`). Das Textmodell wählt daraus begründet aus (`visual.bild_begruendung`); die Rotation aus `assignLayouts()` füllt nur noch den Rest auf.
+- **Akzentflächen** (`render.js`): ein Akzent wird nur dann Vollfläche, wenn er das verträgt — hochchromatisch UND hell (HSV-Sättigung > 0,6 und relative Luminanz > 0,65) disqualifiziert Neon-CTA-Töne als 1080×1080-Fläche, nicht aber ein tiefes Markenrot.
 - **Zeichenbudgets pro Kategorie:** Jeder Extraktions-Call bekommt nur seine relevanten Seiten (Impressum/Kontakt zuerst für den Firma-Call) — lange Leistungsseiten können das Impressum nicht mehr verdrängen.
 - **Social-Profile deterministisch:** `crawl.js` sammelt Outbound-Links auf
   LinkedIn/Instagram/Facebook/YouTube/Xing/TikTok ein (`lib/social-links.js`,
@@ -228,7 +233,6 @@ output/{firmen-slug}/
 
 ## Bekannte Limitationen / nächste Schritte
 
-- Helle Logos können auf dunklen Social-Motiven als weiße Fläche erscheinen (Invert-Filter); Logo-Varianten-Erkennung steht aus.
 - Visuelle QA (Kontrast, Textüberlauf, Logo-Verzerrung, QR-Lesbarkeit) ist noch nicht automatisiert — alle Assets tragen `needs_review`.
 - `marketing-brief.json` (manueller Input: Ziele, Zeitraum, Fokus-Produkte) und der Premium-Modus sind als Phase 2 geplant.
 - Bei hohen Stückzahlen: Prompt Caching und Batch-API prüfen.

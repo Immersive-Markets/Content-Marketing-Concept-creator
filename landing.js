@@ -189,7 +189,9 @@ h1 .signal{background:var(--lime);color:var(--ink);padding:0 .1em}
 header .lead{color:#c8c9bf;margin-top:26px}
 header .greet{margin-top:44px;border-top:1px solid #2b2b28;padding-top:24px;display:flex;align-items:center;gap:18px;color:#c8c9bf;font-size:17px}
 header .greet strong{color:var(--bone);display:block;font-size:18px}
-header img.clogo{height:44px;filter:brightness(0) invert(1);margin-left:auto}
+header img.clogo{height:44px;filter:${files.logoFilter ?? "brightness(0) invert(1)"};margin-left:auto;display:block}
+header .clogo-platte{margin-left:auto;background:#fff;border-radius:10px;padding:8px 12px;display:inline-flex}
+header .clogo-platte img.clogo{margin-left:0}
 #deck{background:#fff;border-top:6px solid var(--lime)}
 .deck-frame{margin-top:34px;border:1px solid var(--line);background:var(--ink);aspect-ratio:16/9}
 .deck-frame iframe{width:100%;height:100%;border:0;display:block}
@@ -274,7 +276,11 @@ ${tocNav}
     <p class="lead">${esc(pkg.pitch?.cover_subtitle || pkg.strategy.executive_summary)}</p>
     <div class="greet">
       <div><strong>${esc(person.name)}</strong>${esc(person.role)} · ${esc(imBrand.brand.name)}</div>
-      ${files.logoRel ? `<img class="clogo" src="${esc(url(files.logoRel))}" alt="${esc(short)}">` : ""}
+      ${files.logoRel
+        ? (files.logoPlatte
+            ? `<span class="clogo-platte"><img class="clogo" src="${esc(url(files.logoRel))}" alt="${esc(short)}"></span>`
+            : `<img class="clogo" src="${esc(url(files.logoRel))}" alt="${esc(short)}">`)
+        : ""}
     </div>
   </div>
 </header>
@@ -394,7 +400,7 @@ async function buildAssetsZip(landingDir, files, slug) {
  * Baut den landing/-Ordner: index.html + Kopien aller referenzierten Dateien.
  * Gibt den relativen Pfad der index.html zurück (für das Render-Manifest).
  */
-export async function writeLanding(outDir, { pkg, input, imBrand, logoFile, basePath }, renderedFiles) {
+export async function writeLanding(outDir, { pkg, input, imBrand, logoFile, logoPlatte = false, logoFilter = "brightness(0) invert(1)", basePath }, renderedFiles) {
   const slug = path.basename(outDir);
   // Alle Asset-Links werden server-absolut (/<slug>/...) geschrieben, damit die
   // Seite auch ohne abschließenden Slash funktioniert.
@@ -453,6 +459,8 @@ export async function writeLanding(outDir, { pkg, input, imBrand, logoFile, base
       const target = `logo${path.extname(logoSource)}`;
       fs.copyFileSync(logoSource, path.join(assetsDir, target));
       files.logoRel = `assets/${target}`;
+      files.logoPlatte = logoPlatte;
+      files.logoFilter = logoFilter;
     }
   }
 

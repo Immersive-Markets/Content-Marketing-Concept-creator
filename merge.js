@@ -48,6 +48,28 @@ function normalizeBilder(bilder) {
   );
 }
 
+/**
+ * Logos auf das Objektformat heben. Alte assets.json kennt nur Pfad-Strings —
+ * ohne quelle_url bleibt die Zuordnung zur primaer_url offen, resolveLogo()
+ * fällt dann auf die Maß-Heuristik zurück (siehe lib/logo.js).
+ */
+function normalizeLogos(logos, favicon) {
+  const eintraege = (logos || []).map((l) =>
+    typeof l === "string"
+      ? { pfad: l, quelle_url: null, quelle_seite: null, alt_text: null, breite: null, hoehe: null, rolle: "logo" }
+      : { quelle_url: null, quelle_seite: null, alt_text: null, breite: null, hoehe: null, rolle: "logo", ...l }
+  );
+  // Das Favicon bleibt im Bestand (Deck/Landing greifen darauf zurück), wird
+  // aber als solches markiert und ist damit kein Wortmarken-Kandidat mehr.
+  if (favicon && !eintraege.some((l) => l.pfad === favicon)) {
+    eintraege.push({
+      pfad: favicon, quelle_url: null, quelle_seite: null,
+      alt_text: null, breite: null, hoehe: null, rolle: "favicon",
+    });
+  }
+  return eintraege;
+}
+
 export async function merge(outDir) {
   const pagesData = loadJson(path.join(outDir, "pages.json"));
   const assets = loadJson(path.join(outDir, "assets.json"));
@@ -90,7 +112,7 @@ export async function merge(outDir) {
     // Pflicht-String ist — nur die Schema-Validierung sprengen.
     produkte: (produkte.produkte ?? []).filter((p) => p?.name),
     assets: {
-      logo: [...(assets.logo || []), ...(assets.favicon ? [assets.favicon] : [])],
+      logo: normalizeLogos(assets.logo, assets.favicon),
       favicon: assets.favicon ?? null,
       bilder: normalizeBilder(assets.bilder),
       screenshots: assets.screenshots || [],

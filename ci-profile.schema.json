@@ -211,7 +211,7 @@
       "description": "Lokale Pfade nach Download, relativ zum Firmenordner. Wird von merge.js befüllt, nicht vom LLM.",
       "required": ["logo", "favicon", "bilder", "screenshots", "fonts"],
       "properties": {
-        "logo": { "type": "array", "items": { "type": "string" } },
+        "logo": { "type": "array", "items": { "$ref": "#/$defs/logo_asset" } },
         "favicon": { "type": ["string", "null"] },
         "bilder": { "type": "array", "items": { "$ref": "#/$defs/bild" } },
         "screenshots": { "type": "array", "items": { "type": "string" } },
@@ -264,6 +264,21 @@
         "alt_text": { "type": ["string", "null"] },
         "breite": { "type": ["integer", "null"] },
         "hoehe": { "type": ["integer", "null"] }
+      }
+    },
+    "logo_asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Heruntergeladenes Logo mit Quell-URL — erst dadurch lässt sich die vom LLM erkannte visual_identity.logo.primaer_url einer lokalen Datei zuordnen. merge.js hebt alte String-Einträge auf diese Form.",
+      "required": ["pfad", "quelle_url", "quelle_seite", "alt_text", "breite", "hoehe", "rolle"],
+      "properties": {
+        "pfad": { "type": "string" },
+        "quelle_url": { "type": ["string", "null"] },
+        "quelle_seite": { "type": ["string", "null"] },
+        "alt_text": { "type": ["string", "null"] },
+        "breite": { "type": ["integer", "null"] },
+        "hoehe": { "type": ["integer", "null"] },
+        "rolle": { "type": "string", "enum": ["logo", "favicon"], "description": "Favicons sind nie Wortmarken und scheiden bei der Logo-Auswahl aus." }
       }
     }
   }

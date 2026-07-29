@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectSocialProfiles } from "./lib/social-links.js";
+import { masseAusDatei } from "./lib/image-size.js";
 
 const MAX_EXTRA_PAGES = 6; // zusätzlich zur Homepage
 const MAX_IMAGES_DOWNLOAD = 24;
@@ -247,6 +248,10 @@ async function collectPageAssets(page) {
       try { return new URL(u, location.href).href; } catch { return null; }
     };
 
+    // Maße direkt aus dem Live-DOM: naturalWidth/-Height löst Chromium auch für
+    // SVG korrekt auf (width/height-Attribut, sonst viewBox). Ohne diese Maße
+    // lässt sich später die Wortmarke (breit) nicht vom Icon (quadratisch)
+    // unterscheiden — genau daran hing die Logo-Fehlauswahl.
     const logoCandidates = [];
     const seenLogos = new Set();
     document
@@ -255,7 +260,12 @@ async function collectPageAssets(page) {
         const u = abs(img.currentSrc || img.src);
         if (u && !seenLogos.has(u)) {
           seenLogos.add(u);
-          logoCandidates.push(u);
+          logoCandidates.push({
+            url: u,
+            alt: img.alt?.trim() || null,
+            breite: img.naturalWidth || null,
+            hoehe: img.naturalHeight || null,
+          });
         }
       });
 
@@ -477,13 +487,20 @@ export async function crawl(startUrl, outputRoot = "output") {
   const page = await context.newPage();
 
   // Asset-Akkumulatoren über alle Seiten (URL-dedupliziert)
-  const collectedLogos = new Map();  // url -> { quelle_seite }
+  const collectedLogos = new Map();  // url -> { alt, breite, hoehe, quelle_seite }
   const collectedImages = new Map(); // url -> { alt, breite, hoehe, quelle_seite }
   let favicon = null;
 
   const mergePageAssets = (pageAssets, pageUrl) => {
-    for (const u of pageAssets.logoCandidates) {
-      if (!collectedLogos.has(u)) collectedLogos.set(u, { quelle_seite: pageUrl });
+    for (const cand of pageAssets.logoCandidates) {
+      if (!collectedLogos.has(cand.url)) {
+        collectedLogos.set(cand.url, {
+          alt: cand.alt,
+          breite: cand.breite,
+          hoehe: cand.hoehe,
+          quelle_seite: pageUrl,
+        });
+      }
     }
     for (const img of pageAssets.images) {
       if (!collectedImages.has(img.url)) {
@@ -595,10 +612,28 @@ export async function crawl(startUrl, outputRoot = "output") {
     // ── Assets herunterladen ──
     const assets = { logo: [], favicon: null, bilder: [], screenshots: [] };
 
+    // Logos als Objekte mit Quell-URL und Maßen — ohne das Mapping URL→Datei
+    // kann derive.js die vom LLM erkannte primaer_url keiner Datei zuordnen.
     const logoUrls = [...collectedLogos.keys()].slice(0, 8);
     for (let i = 0; i < logoUrls.length; i++) {
-      const f = await downloadAsset(context, logoUrls[i], logoDir, `logo-${i + 1}`);
-      if (f) assets.logo.push(path.relative(outDir, f));
+      const url = logoUrls[i];
+      const meta = collectedLogos.get(url);
+      const f = await downloadAsset(context, url, logoDir, `logo-${i + 1}`);
+      if (f) {
+        // Maße aus der Datei schlagen die DOM-Werte: Chromium meldet für SVG
+        // ohne width/height pauschal 150x150, womit eine 195x34-Wortmarke
+        // quadratisch aussähe und der Wortmarken-Heuristik entginge.
+        const ausDatei = masseAusDatei(f);
+        assets.logo.push({
+          pfad: path.relative(outDir, f),
+          quelle_url: url,
+          quelle_seite: meta.quelle_seite,
+          alt_text: meta.alt,
+          breite: ausDatei.breite ?? meta.breite,
+          hoehe: ausDatei.hoehe ?? meta.hoehe,
+          rolle: "logo",
+        });
+      }
     }
     if (favicon) {
       const f = await downloadAsset(context, favicon, logoDir, "favicon");

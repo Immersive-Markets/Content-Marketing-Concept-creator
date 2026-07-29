@@ -19,27 +19,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { MODEL, structuredCall, UNTRUSTED_DATA_RULE, SENTINEL_RULE } from "./lib/llm.js";
+// Kategorisierung liegt in lib/pages.js, weil sie auch der Bildpool braucht.
+import { categorize } from "./lib/pages.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-
-// ── Seitenkategorien (analog zur Seitenauswahl in crawl.js) ──
-const CATEGORY_RES = {
-  impressum: /impressum|imprint/i,
-  kontakt: /kontakt|contact/i,
-  ueber_uns: /ueber|über|about|unternehmen|firma|team|wir-/i,
-  leistungen: /leistung|produkt|service|angebot|loesung|lösung|portfolio|sortiment/i,
-  referenzen: /referenz|projekt|case/i,
-};
-
-function categorize(pageUrl, index) {
-  if (index === 0) return "homepage";
-  let pathname = "";
-  try { pathname = new URL(pageUrl).pathname; } catch { /* ignore */ }
-  for (const [cat, re] of Object.entries(CATEGORY_RES)) {
-    if (re.test(pathname)) return cat;
-  }
-  return "sonstige";
-}
 
 /**
  * Baut die <seite>-Blöcke für einen Call nach Budgetplan.
