@@ -1,0 +1,92 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Akquise-Brief (Erstkontakt per Post)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["anrede", "betreff", "absaetze", "kernsatz", "cta", "vorschau_intro", "befunde", "nachfass_mail", "telefonnotiz"],
+  "properties": {
+    "anrede": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["zeile", "sicherheit", "begruendung"],
+      "properties": {
+        "zeile": {
+          "type": "string",
+          "description": "Vollständige Anredezeile inkl. Komma, z.B. 'Guten Tag Herr Salmon,'"
+        },
+        "sicherheit": {
+          "type": "string",
+          "enum": ["sicher", "unsicher"],
+          "description": "'unsicher', sobald das Geschlecht aus dem Vornamen nicht eindeutig ableitbar ist (Unisex-, abgekürzte oder nicht eindeutig zuordenbare Vornamen)."
+        },
+        "begruendung": { "type": "string", "maxLength": 200 }
+      }
+    },
+    "betreff": { "type": "string", "minLength": 10, "maxLength": 90 },
+    "absaetze": {
+      "type": "array",
+      "description": "Genau vier Absätze in fester Reihenfolge: 1 Geschenk, 2 Absicht, 3 Beleg, 4 Zugang.",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text", "beleg_ids"],
+        "properties": {
+          "text": { "type": "string", "minLength": 40, "maxLength": 420 },
+          "beleg_ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "IDs aus dem Belegkatalog für jede faktische Aussage über die Firma. Leeres Array nur, wenn der Absatz keine Tatsachenbehauptung über die Firma enthält."
+          }
+        }
+      }
+    },
+    "kernsatz": {
+      "type": "string",
+      "minLength": 30,
+      "maxLength": 200,
+      "description": "Der eine Satz, der im Brief hervorgehoben wird. Muss WÖRTLICH in einem der absaetze vorkommen."
+    },
+    "cta": { "type": "string", "minLength": 40, "maxLength": 260 },
+    "vorschau_intro": { "type": "string", "minLength": 20, "maxLength": 180 },
+    "befunde": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["titel", "text", "beleg_id"],
+        "properties": {
+          "titel": { "type": "string", "minLength": 3, "maxLength": 40 },
+          "text": { "type": "string", "minLength": 30, "maxLength": 220 },
+          "beleg_id": { "type": "string" }
+        }
+      }
+    },
+    "nachfass_mail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["betreff", "text"],
+      "properties": {
+        "betreff": { "type": "string", "minLength": 10, "maxLength": 80 },
+        "text": { "type": "string", "minLength": 150, "maxLength": 900 }
+      }
+    },
+    "telefonnotiz": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aufhaenger", "gespraechspunkte"],
+      "properties": {
+        "aufhaenger": { "type": "string", "minLength": 20, "maxLength": 220 },
+        "gespraechspunkte": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 4,
+          "items": { "type": "string", "minLength": 15, "maxLength": 200 }
+        }
+      }
+    }
+  }
+}

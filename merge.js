@@ -25,6 +25,20 @@ function loadJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
+/**
+ * Social-Profile: der deterministische Link-Fund aus dem Crawl gewinnt gegen
+ * die LLM-Extraktion — genau wie bei Farben und Fonts. Das Modell sieht nur
+ * Fließtext und kann Footer-Links per Definition nicht kennen; was es hier
+ * liefert, ist bestenfalls aus dem Text abgelesen, schlimmstenfalls geraten.
+ */
+function mergeSocial(ausExtraktion, ausCrawl) {
+  const social = { linkedin: null, instagram: null, facebook: null, youtube: null, xing: null, tiktok: null };
+  for (const key of Object.keys(social)) {
+    social[key] = ausCrawl?.[key] || ausExtraktion?.[key] || null;
+  }
+  return social;
+}
+
 /** Alte assets.json-Einträge (bilder als String-Pfade) auf das V2-Format heben. */
 function normalizeBilder(bilder) {
   return (bilder || []).map((b) =>
@@ -41,6 +55,8 @@ export async function merge(outDir) {
   const firma = loadJson(path.join(outDir, "extraction-firma.json"));
   const produkte = loadJson(path.join(outDir, "extraction-produkte.json"));
   const verbal = loadJson(path.join(outDir, "extraction-verbal.json"));
+  const rawSignalsFile = path.join(outDir, "raw-signals.json");
+  const rawSignals = fs.existsSync(rawSignalsFile) ? loadJson(rawSignalsFile) : {};
 
   const profile = {
     meta: {
@@ -62,6 +78,11 @@ export async function merge(outDir) {
       rechtsangaben: { ust_id: null, handelsregister: null, registergericht: null },
       ...firma.firma,
       personen: (firma.firma?.personen ?? []).filter((p) => p?.name),
+      kontakt: {
+        email: null, telefon: null, adresse: null,
+        ...firma.firma?.kontakt,
+        social: mergeSocial(firma.firma?.kontakt?.social, rawSignals.social_profile),
+      },
     },
     visual_identity: visual.visual_identity,
     verbal_identity: verbal.verbal_identity,

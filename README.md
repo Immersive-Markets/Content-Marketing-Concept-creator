@@ -30,7 +30,14 @@ generate.js (Claude API, 2 Calls mit Structured Outputs) ── Stufe 5
 
 render.js (Playwright + OpenRouter)                    ── Stufe 6
   └─ 12 Social-Motive (1080x1080 PNG, KI-generiert mit HTML-Fallback), Visitenkarten
-     (Vorder-/Rückseite mit QR), Pitch-Deck (inkl. 4-Wochen-Kalender), HTML-Report
+     (Vorder-/Rückseite mit QR), Pitch-Deck (inkl. 4-Wochen-Kalender), HTML-Report,
+     Landingpage-Ordner
+
+brief.js (Claude API + Playwright)                     ── Stufe 7
+  └─ Akquise-Brief als A4-PDF (4 Seiten, DIN 5008, Immersive-Markets-CI):
+     S1 Anschreiben · S2 Social Media · S3 Druck & Ausstattung · S4 SEO,
+     jede Seite mit Auszug-Zähler und QR-Fußleiste zur Landingpage.
+     Dazu Nachfass-Mail und Telefonnotiz.
 ```
 
 ## Setup
@@ -73,9 +80,72 @@ npm run extract -- output/firma-de           # → extraction-*.json (4 Dateien)
 npm run merge -- output/firma-de             # → ci-profile.json (validiert)
 npm run derive -- output/firma-de            # → strategy/marketing-input.json
 npm run generate -- output/firma-de          # → marketing-package.json (KI)
-npm run render -- output/firma-de            # → rendered/ (PNGs + HTML-Report)
+npm run render -- output/firma-de            # → rendered/ + landing/ + brief/
+npm run brief -- output/firma-de             # → brief/ (nur den Brief neu erzeugen)
 npm run package -- output/firma-de           # derive + generate + render in einem
+npm run deploy -- output/firma-de            # landing/ → <WEBSITE_DIR>/public/firma-de/
+npm run briefe                               # alle Brief-PDFs → output/Briefe zum Drucken/
 ```
+
+### Landingpage ausliefern (Stufe 8)
+
+Der `landing/`-Ordner enthält **zwei Startseiten** mit identischem Inhalt:
+
+| Datei | Pfade | wofür |
+|---|---|---|
+| `index.html` | relativ (`downloads/…`) | lokale Vorschau per Doppelklick |
+| `index.web.html` | absolut (`/<slug>/downloads/…`) | die Version für den Server |
+
+Grund für die absolute Variante: liefert der Server die Seite ohne abschließenden Slash
+aus (`https://domain.de/firma-de`), löst der Browser relative Pfade gegen die Domain-Root
+auf — Bilder und Downloads laufen dann ins Leere. Preis dafür: der Ordner **muss** exakt
+unter `/<slug>/` liegen, weshalb lokal die relative Variante bleibt.
+
+```bash
+npm run deploy -- output/firma-de                    # nutzt WEBSITE_DIR aus .env
+npm run deploy -- output/firma-de --site /pfad/repo  # oder Pfad direkt angeben
+npm run package -- output/firma-de --deploy          # Bauen + Kopieren in einem Rutsch
+```
+
+`deploy.js` legt `<WEBSITE_DIR>/public/<slug>/` an (inklusive `public/`, falls es dort
+noch keins gibt), ersetzt einen vorhandenen Stand vollständig, macht aus `index.web.html`
+die `index.html` und lässt `README-DEPLOY.txt` weg. Zeigt `--site`/`WEBSITE_DIR` nicht auf
+ein Repo (kein `package.json`, `astro.config.*` oder `.git`), bricht das Kommando ab statt
+irgendwo einen `public/`-Ordner anzulegen. Committen und Pushen im Website-Repo bleibt ein
+bewusst manueller Schritt; das Kommando gibt die passende git-Zeile aus.
+
+### Druckstapel der Briefe
+
+`npm run briefe` sammelt alle fertigen Akquise-Briefe — nur die PDFs — in
+`output/Briefe zum Drucken/` und schreibt eine `_uebersicht.txt` dazu (Empfänger, Firma,
+Gültigkeitsdatum des Links pro Brief). Der Ordner wird dabei neu aufgebaut, ist also immer
+ein exaktes Abbild der vorhandenen Briefe. `npm run package` trägt den frisch erzeugten
+Brief automatisch nach, ohne die anderen anzufassen.
+
+### Akquise-Brief (Stufe 7)
+
+`render.js` erzeugt am Ende automatisch den Erstkontakt-Brief. Er richtet sich an die
+erste im Impressum belegte Person mit Entscheider-Funktion; gibt es keine, geht er an
+„Sehr geehrte Damen und Herren". Der Brief nennt `https://www.immersive-markets.de/<slug>` —
+also **denselben Slug wie der Ausgabeordner** — und sagt zu, dass die Seite 35 Tage lang
+abrufbar ist (`lead-window.json` ist die gemeinsame Quelle für Brief und Landingpage).
+
+```bash
+npm run brief -- output/firma-de --nur-pdf   # nur neu rendern (kein API-Call)
+```
+
+`--nur-pdf` ist der Weg, um Anrede oder Anschrift von Hand zu korrigieren: Werte in
+`brief/brief.json` ändern, dann neu rendern.
+
+Jede Tatsachenbehauptung über die Zielfirma muss auf eine ID aus dem Belegkatalog
+(`FACT:` aus `derive.js`, `PROD:` aus dem CI-Profil, `SEO:` aus dem Audit) zeigen.
+Nicht auflösbare Aussagen werden verworfen und im QA-Report vermerkt; bleibt zu wenig
+übrig, bricht der Schritt ab.
+
+> **Erst pushen, dann drucken.** Der Link im gedruckten Brief funktioniert erst, wenn
+> `output/<slug>/landing/` als `/<slug>/` auf der Website liegt. Ein gedruckter Brief mit
+> 404-Link ist nicht mehr korrigierbar. Im Offline-Modus wird der Brief bewusst
+> übersprungen — Platzhaltertext darf nie auf Papier landen.
 
 **Offline-Testmodus** (deterministisch, ohne API-Kosten — nur für Entwicklung/Rendering-Tests, Texte sind markierte Platzhalter):
 
@@ -108,6 +178,16 @@ output/{firmen-slug}/
     business-cards.json      ← je erkannter Person (nur belegte Kontaktdaten)
   qa/
     qa-report.json           ← automatische Checks + Warnungen
+  lead-window.json           ← Erstelldatum + „abrufbar bis" (Brief == Landingpage)
+  brief/
+    brief.json               ← Empfänger, Anschrift, Brieftext (von Hand korrigierbar)
+    brief-<slug>.pdf         ← 4 Seiten A4, druckfertig, DIN 5008
+    brief-seite1.png         ← Sichtkontrolle ohne PDF-Viewer
+    nachfass-mail.txt        ← Mail für die Wiedervorlage
+    telefonnotiz.md          ← Gesprächspunkte für den Nachfassanruf
+  landing/                   ← upload-fertige Kunden-Landingpage (noindex)
+    index.html               ← relative Pfade, für die lokale Vorschau
+    index.web.html           ← absolute Pfade, wird beim Deploy zur index.html
   rendered/
     marketing-starter-kit.html
     render-manifest.json
@@ -129,6 +209,20 @@ output/{firmen-slug}/
 - **Union-Limit:** Structured Outputs erlaubt max. 16 Union-Typen (z.B. `["string","null"]`) pro Schema. `lib/llm.js` entfernt Nullables deshalb für die API (`denullifySchema`) und normalisiert die `""`/`0`-Sentinels im Ergebnis zurück zu `null` (`emptyToNull`).
 - **Prompt-Injection:** Alle Systemprompts, die Website-Inhalte sehen, enthalten die Untrusted-Data-Regel (`lib/llm.js`).
 - **Zeichenbudgets pro Kategorie:** Jeder Extraktions-Call bekommt nur seine relevanten Seiten (Impressum/Kontakt zuerst für den Firma-Call) — lange Leistungsseiten können das Impressum nicht mehr verdrängen.
+- **Social-Profile deterministisch:** `crawl.js` sammelt Outbound-Links auf
+  LinkedIn/Instagram/Facebook/YouTube/Xing/TikTok ein (`lib/social-links.js`,
+  Share-Buttons und Plattform-Startseiten werden verworfen) und `merge.js`
+  schreibt sie nach `firma.kontakt.social` — der Fund gewinnt gegen die
+  LLM-Extraktion, die nur Fließtext sieht und `href`-Attribute nie kennt.
+  Der Befund lautet deshalb konsequent „von der Website aus nicht verlinkt",
+  nie „nicht vorhanden".
+- **Logo auf hellem Grund:** `lib/logo-tone.js` rastert das Logo und misst die
+  Pixel. Nur wenn fast alle sichtbaren Pixel hell sind, wird es für Briefbogen,
+  Flyer und Visitenkarte abgedunkelt. Farbangaben im SVG zu zählen lag bei
+  Logos mit weißer Aussparungsschrift falsch (schwarzer Klotz im Druck).
+- **Ein Briefraster für beide Seiten:** `lib/din5008.js` liefert Falzmarken,
+  Lochmarke, Anschriftfeld auf Fensterposition und Infoblock — genutzt vom
+  Akquise-Anschreiben (IM-Farben) und vom Kunden-Briefbogen (Kundenfarben).
 - **TLS-tolerant:** Der Crawler analysiert auch Websites mit Zertifikatsfehlern (`ignoreHTTPSErrors`; Downloads laufen über den Playwright-Request-Context).
 - **Fonts im Rendering:** Extrahierte Font-Namen werden als CSS-Stack gesetzt, erkannte Google-Fonts-Stylesheets eingebunden; lizenzierte Font-Dateien werden nicht verteilt (Fallback-Stack greift).
 
@@ -147,6 +241,8 @@ output/{firmen-slug}/
 | `ANTHROPIC_MODEL` | `claude-sonnet-5` | Modell für alle Extraction-/Generate-Calls |
 | `OPENROUTER_API_KEY` | – | KI-Bildgenerierung der Social-Motive (optional; ohne Key HTML-Fallback) |
 | `OPENROUTER_IMAGE_MODEL` | `google/gemini-2.5-flash-image` | Bildmodell für die Social-Creatives (OpenRouter Image API) |
+| `IM_LANDING_BASE` | `https://www.immersive-markets.de` | Basis-URL der Lead-Landingpages (im Brief gedruckt) |
+| `WEBSITE_DIR` | – | Wurzelverzeichnis des Website-Repos (Ziel von `npm run deploy`) |
 
 ## Hinweise
 

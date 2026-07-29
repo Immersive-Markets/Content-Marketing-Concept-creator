@@ -161,6 +161,7 @@ Faktendisziplin:
 - Alle Inhalte bleiben im Status "needs_review".`;
 
 async function generateStrategyAndPlan(profile, input, startDate) {
+  const social = detectSocialPresence(profile);
   const system = `${SYSTEM_BASE}
 
 Aufgabe: Erstelle "strategy" (Marketingstrategie) und "content_plan"
@@ -171,6 +172,10 @@ Regeln für die Strategie:
 - content_pillars der Strategie bauen auf den content_pillars des Inputs auf
   (gleiche ids verwenden); example_topics konkret aus Produkten/Leistungen.
 - Alle übernommenen Annahmen explizit in "assumptions" aufführen.
+- Bereits verlinkte Profile (siehe <social_praesenz>) sind KEIN Neuaufbau:
+  Für diese Kanäle geht es um regelmäßige Bespielung, nicht um "Präsenz
+  aufbauen". Formuliere die Rolle entsprechend.
+${SOCIAL_RULE}
 - Tonalität: ${input.guardrails.tone.join(", ") || "professionell, klar"}. ${input.guardrails.claims_policy}
 
 Regeln für den Contentplan:
@@ -188,6 +193,10 @@ ${JSON.stringify(compactProfile(profile), null, 2)}
 <marketing_input>
 ${JSON.stringify(input, null, 2)}
 </marketing_input>
+
+<social_praesenz>
+${JSON.stringify(social, null, 2)}
+</social_praesenz>
 
 Erstelle strategy und content_plan.`;
 
@@ -331,9 +340,13 @@ Erstelle seo und flyer.`;
 }
 
 /**
- * Social-Präsenz aus dem Profil: die Extraktion sammelt nur Links, die auf der
- * Website stehen. Alles-null heißt also "über die Website nicht auffindbar" —
- * genau der Audit-Befund, den das Pitch-Deck braucht.
+ * Social-Präsenz aus dem Profil. Der Crawl erkennt ausschließlich Profile, die
+ * von der Website aus VERLINKT sind (lib/social-links.js).
+ *
+ * Die Formulierung ist deshalb bewusst eng: "nicht verlinkt" statt "nicht
+ * vorhanden". Ein Unternehmen kann ein LinkedIn-Profil betreiben, ohne es im
+ * Footer zu verlinken — die Behauptung "Sie haben kein Profil" wäre dann falsch
+ * und steht in einem Dokument, das dem Geschäftsführer vorgelegt wird.
  */
 export function detectSocialPresence(profile) {
   const social = profile.firma?.kontakt?.social ?? {};
@@ -344,10 +357,18 @@ export function detectSocialPresence(profile) {
     profiles,
     none_found: noneFound,
     finding: noneFound
-      ? "Keine Social-Media-Profile (LinkedIn, Instagram, Facebook, YouTube, Xing, TikTok) über die Website auffindbar."
-      : `Über die Website verlinkte Profile: ${found.join(", ")}.`,
+      ? "Von der Website aus ist kein Social-Media-Profil verlinkt (geprüft: LinkedIn, Instagram, Facebook, YouTube, Xing, TikTok). Ob Profile bestehen, die nicht verlinkt sind, wurde nicht geprüft."
+      : `Von der Website aus verlinkte Profile: ${found.join(", ")}.`,
   };
 }
+
+/** Regel für alle Prompts, die den Social-Befund verarbeiten. */
+const SOCIAL_RULE = `Zur Social-Präsenz: Der Befund in <social_praesenz> sagt aus, was von der
+Website aus VERLINKT ist — nicht, was existiert. Formuliere entsprechend
+("nicht verlinkt", "von der Website aus nicht auffindbar") und behaupte
+NIEMALS, das Unternehmen habe keine Profile oder sei auf keiner Plattform
+aktiv. Sind Profile verlinkt, ist die Lücke nicht die Existenz, sondern die
+Bespielung — formuliere dann entsprechend vorsichtig.`;
 
 const pitchRequestSchema = () => subSchema(["pitch"]);
 
@@ -368,6 +389,7 @@ Grounding-Regeln:
   Prozesse — davon wissen wir nichts).
 - SWOT opportunities/threats: Markt-Hypothesen erlaubt, aber als solche
   formuliert ("kann", "Potenzial", "Risiko, dass") — keine Zahlen.
+${SOCIAL_RULE}
 - goals[].kpis: AUSSCHLIESSLICH Kennzahlen-NAMEN (z.B. "Follower-Wachstum",
   "Profilbesuche"), NIEMALS Zielwerte, Prozentzahlen oder Ist-Daten.
 - audit_observations: genau 4, je eine pro area (marktposition, kanaele,

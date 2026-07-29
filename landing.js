@@ -16,20 +16,42 @@ import fs from "node:fs";
 import path from "node:path";
 import archiver from "archiver";
 import { writeText, emptyDir, ensureDir } from "./lib/io.js";
+import { readLeadWindow } from "./lib/lead-window.js";
 import { escapeHtml } from "./lib/text.js";
 import { channelCards, pillarCards, planRows, seoRows, seoRecs } from "./lib/content-sections.js";
 import { IM, IM_PRICING } from "./deck-slides.js";
 
 const esc = escapeHtml;
 
-function downloadCard(file, title, meta, thumb = null, wide = false) {
-  const preview = thumb
-    ? `<img${wide ? ' class="wide"' : ""} src="${esc(thumb)}" alt="${esc(title)}" loading="lazy">`
-    : `<div class="doc-icon">PDF</div>`;
-  return `<a class="dl-card" href="${esc(file)}" download>${preview}<div class="dl-meta"><strong>${esc(title)}</strong><span>${esc(meta)}</span></div></a>`;
+/** Web-Variante der Startseite (absolute Pfade). deploy.js macht daraus index.html. */
+export const WEB_INDEX = "index.web.html";
+
+/**
+ * Macht aus einem landing-relativen Pfad einen server-absoluten Pfad.
+ * Ohne das brechen alle Assets, sobald die Seite ohne abschließenden Slash
+ * ausgeliefert wird (/eg-plastic-de statt /eg-plastic-de/): der Browser löst
+ * relative Pfade dann gegen die Domain-Root auf.
+ *
+ * Leerer basePath = Pfade bleiben relativ. Das ist die Variante für die lokale
+ * Vorschau per Doppelklick (file://), wo absolute Pfade auf die Platten-Wurzel
+ * zeigen würden.
+ */
+function makeUrl(base) {
+  const clean = String(base || "").replace(/^\/+|\/+$/g, "");
+  if (!clean) return (rel) => rel;
+  const prefix = `/${clean}/`;
+  return (rel) => (!rel || /^([a-z]+:|\/|#)/i.test(rel) ? rel : prefix + rel.replace(/^\.?\//, ""));
 }
 
-export function buildLandingHtml({ pkg, input, imBrand, files }) {
+function downloadCard(url, file, title, meta, thumb = null, wide = false) {
+  const preview = thumb
+    ? `<img${wide ? ' class="wide"' : ""} src="${esc(url(thumb))}" alt="${esc(title)}" loading="lazy">`
+    : `<div class="doc-icon">PDF</div>`;
+  return `<a class="dl-card" href="${esc(url(file))}" download>${preview}<div class="dl-meta"><strong>${esc(title)}</strong><span>${esc(meta)}</span></div></a>`;
+}
+
+export function buildLandingHtml({ pkg, input, imBrand, files, leadWindow = null, basePath = "" }) {
+  const url = makeUrl(basePath);
   const short = input.company.short_name;
   const person = imBrand.person;
   const mailto = `mailto:${person.email}?subject=${encodeURIComponent(`Marketingkonzept ${short}`)}`;
@@ -43,27 +65,27 @@ export function buildLandingHtml({ pkg, input, imBrand, files }) {
     <h2>Ihr professionelles Marketingkonzept</h2>
     <p class="lead">${files.deck.slides} Folien — Status quo, Ziele, Kanalstrategie, Contentplan und fertige Beispielposts im ${esc(short)}-Branding. Als PDF mitnehmen.</p>
     ${files.deck.tocPreview
-      ? `<a class="deck-preview" href="${esc(files.deck.pdf)}" download><img src="${esc(files.deck.tocPreview)}" alt="Marketingkonzept ${esc(short)} — Vorschau"><span class="deck-preview-hint">Als PDF öffnen ↓</span></a>`
-      : `<div class="deck-frame"><iframe src="${esc(files.deck.html)}" title="Marketingkonzept ${esc(short)}" allowfullscreen loading="lazy"></iframe></div>`}
-    <a class="btn" href="${esc(files.deck.pdf)}" download>Deck als PDF herunterladen</a>
+      ? `<a class="deck-preview" href="${esc(url(files.deck.pdf))}" download><img src="${esc(url(files.deck.tocPreview))}" alt="Marketingkonzept ${esc(short)} — Vorschau"><span class="deck-preview-hint">Als PDF öffnen ↓</span></a>`
+      : `<div class="deck-frame"><iframe src="${esc(url(files.deck.html))}" title="Marketingkonzept ${esc(short)}" allowfullscreen loading="lazy"></iframe></div>`}
+    <a class="btn" href="${esc(url(files.deck.pdf))}" download>Deck als PDF herunterladen</a>
   </div>
 </section>` : "";
 
   const socialCards = (files.social || []).map((entry) =>
-    `<a class="dl-card" href="${esc(entry.file)}" download><img src="${esc(entry.file)}" alt="${esc(entry.id)}" loading="lazy"><div class="dl-meta"><strong>${esc(entry.platform)}</strong><span>${esc(entry.headline)}</span></div></a>`
+    `<a class="dl-card" href="${esc(url(entry.file))}" download><img src="${esc(url(entry.file))}" alt="${esc(entry.id)}" loading="lazy"><div class="dl-meta"><strong>${esc(entry.platform)}</strong><span>${esc(entry.headline)}</span></div></a>`
   ).join("");
   const cardCards = (files.cards || []).map((entry) =>
-    `${downloadCard(entry.front, `Visitenkarte · ${entry.person}`, "Vorderseite · PNG", entry.front, true)}${downloadCard(entry.back, `Visitenkarte · ${entry.person}`, "Rückseite · PNG", entry.back, true)}`
+    `${downloadCard(url, entry.front, `Visitenkarte · ${entry.person}`, "Vorderseite · PNG", entry.front, true)}${downloadCard(url, entry.back, `Visitenkarte · ${entry.person}`, "Rückseite · PNG", entry.back, true)}`
   ).join("");
   const printCards = files.print
-    ? downloadCard(files.print.briefbogen.pdf, "Briefbogen", "A4 · PDF", files.print.briefbogen.preview) +
-      downloadCard(files.print.rechnung.pdf, "Rechnungsvorlage", "A4 · Muster · PDF", files.print.rechnung.preview)
+    ? downloadCard(url, files.print.briefbogen.pdf, "Briefbogen", "A4 · PDF", files.print.briefbogen.preview) +
+      downloadCard(url, files.print.rechnung.pdf, "Rechnungsvorlage", "A4 · Muster · PDF", files.print.rechnung.preview)
     : "";
-  const flyerCard = files.flyer ? downloadCard(files.flyer.pdf, "Flyer", "A4 · druckfähig · PDF", files.flyer.preview) : "";
-  const deckPdfCard = files.deck ? downloadCard(files.deck.pdf, "Marketingkonzept", `${files.deck.slides} Folien · PDF`) : "";
+  const flyerCard = files.flyer ? downloadCard(url, files.flyer.pdf, "Flyer", "A4 · druckfähig · PDF", files.flyer.preview) : "";
+  const deckPdfCard = files.deck ? downloadCard(url, files.deck.pdf, "Marketingkonzept", `${files.deck.slides} Folien · PDF`) : "";
 
   const zipBtn = files.zip
-    ? `<a class="btn" href="${esc(files.zip)}" download>Alles als ZIP herunterladen</a>`
+    ? `<a class="btn" href="${esc(url(files.zip))}" download>Alles als ZIP herunterladen</a>`
     : "";
 
   // ── Analyse: Inhalte des Starter-Kits, gleiche Aufteilung. ──
@@ -129,7 +151,7 @@ export function buildLandingHtml({ pkg, input, imBrand, files }) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
+<meta name="robots" content="noindex,nofollow">
 <title>Marketingkonzept ${esc(short)} · ${esc(imBrand.brand.name)}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -252,7 +274,7 @@ ${tocNav}
     <p class="lead">${esc(pkg.pitch?.cover_subtitle || pkg.strategy.executive_summary)}</p>
     <div class="greet">
       <div><strong>${esc(person.name)}</strong>${esc(person.role)} · ${esc(imBrand.brand.name)}</div>
-      ${files.logoRel ? `<img class="clogo" src="${esc(files.logoRel)}" alt="${esc(short)}">` : ""}
+      ${files.logoRel ? `<img class="clogo" src="${esc(url(files.logoRel))}" alt="${esc(short)}">` : ""}
     </div>
   </div>
 </header>
@@ -261,7 +283,7 @@ ${deckSection}
   <div class="wrap">
     <div class="kicker">ALLES ZUM MITNEHMEN</div>
     <h2>Ihre Assets</h2>
-    <p class="lead">Alle Bestandteile des Konzepts als Download — im ${esc(short)}-Branding erstellt und direkt verwendbar.</p>
+    <p class="lead">Alle Bestandteile des Konzepts als Download — im ${esc(short)}-Branding erstellt und direkt verwendbar.${leadWindow ? ` Diese Seite ist bis zum ${esc(leadWindow.gueltig_bis_de)} abrufbar.` : ""}</p>
     ${zipBtn}
     ${deckPdfCard || flyerCard || printCards ? `<h3>Dokumente</h3><div class="dl-grid">${deckPdfCard}${flyerCard}${printCards}</div>` : ""}
     ${socialCards ? `<h3>Social-Media-Motive</h3><div class="dl-grid">${socialCards}</div>` : ""}
@@ -372,8 +394,11 @@ async function buildAssetsZip(landingDir, files, slug) {
  * Baut den landing/-Ordner: index.html + Kopien aller referenzierten Dateien.
  * Gibt den relativen Pfad der index.html zurück (für das Render-Manifest).
  */
-export async function writeLanding(outDir, { pkg, input, imBrand, logoFile }, renderedFiles) {
+export async function writeLanding(outDir, { pkg, input, imBrand, logoFile, basePath }, renderedFiles) {
   const slug = path.basename(outDir);
+  // Alle Asset-Links werden server-absolut (/<slug>/...) geschrieben, damit die
+  // Seite auch ohne abschließenden Slash funktioniert.
+  const base = basePath || slug;
   const landingDir = emptyDir(path.join(outDir, "landing"));
   const renderedDir = path.join(outDir, "rendered");
   const files = { social: [], cards: [] };
@@ -434,18 +459,38 @@ export async function writeLanding(outDir, { pkg, input, imBrand, logoFile }, re
   // Sammel-ZIP nach dem Kopieren, damit alle Dateien im landing/ liegen.
   files.zip = await buildAssetsZip(landingDir, files, slug);
 
-  writeText(path.join(landingDir, "index.html"), buildLandingHtml({ pkg, input, imBrand, files }));
+  // Dasselbe Zeitfenster, das auch im gedruckten Brief steht.
+  const leadWindow = readLeadWindow(outDir);
+  // Zwei Varianten derselben Seite:
+  //   index.html      relative Pfade → lokal per Doppelklick previewbar
+  //   index.web.html  absolute Pfade (/<slug>/…) → das, was deploy.js hochlädt;
+  //                   funktioniert auch ohne abschließenden Slash in der URL.
+  writeText(path.join(landingDir, "index.html"), buildLandingHtml({ pkg, input, imBrand, files, leadWindow }));
+  writeText(path.join(landingDir, WEB_INDEX), buildLandingHtml({ pkg, input, imBrand, files, leadWindow, basePath: base }));
 
   // Kurze Deploy-Anleitung für die Astro-Auslieferung (public/<slug>/).
   writeText(path.join(landingDir, "README-DEPLOY.txt"),
     `Auslieferung dieser Landingpage\n` +
     `==============================\n\n` +
     `Dieser Ordner ist self-contained (nur externe Google-Fonts per <link>).\n` +
-    `Für die Astro-Website (GitHub -> Hetzner -> Coolify -> Docker):\n\n` +
+    `Er enthält ZWEI Startseiten:\n\n` +
+    `  index.html      relative Pfade — nur für die LOKALE Vorschau (Doppelklick).\n` +
+    `  ${WEB_INDEX}  absolute Pfade auf /${base}/… — das ist die Web-Version.\n\n` +
+    `Einfachster Weg (aus dem Crawler-Repo):\n\n` +
+    `    npm run deploy -- output/${slug}\n\n` +
+    `Das kopiert den Ordner nach  <WEBSITE_DIR>/public/${slug}/  und macht dort aus\n` +
+    `${WEB_INDEX} die index.html (die lokale Vorschau-Version fliegt raus).\n` +
+    `WEBSITE_DIR kommt aus der .env des Crawlers oder aus --site <pfad>.\n\n` +
+    `Manuell (Drag-and-Drop) für die Astro-Website (GitHub -> Hetzner -> Coolify -> Docker):\n\n` +
     `1. Den GESAMTEN Inhalt dieses Ordners nach  public/${slug}/  der Astro-Site kopieren\n` +
     `   (also public/${slug}/index.html, /deck, /downloads, /assets ...).\n` +
-    `2. Committen & pushen — Coolify baut und deployt automatisch.\n` +
-    `3. Erreichbar unter:  https://<deine-domain>/${slug}/\n\n` +
+    `2. Dort  ${WEB_INDEX}  in  index.html  umbenennen (die alte ersetzen!) —\n` +
+    `   sonst laufen alle Bilder und Downloads ins Leere.\n` +
+    `3. Committen & pushen — Coolify baut und deployt automatisch.\n` +
+    `4. Erreichbar unter:  https://<deine-domain>/${slug}/\n\n` +
+    `WICHTIG: Der gedruckte Akquise-Brief (output/${slug}/brief/) nennt genau diesen\n` +
+    `Pfad und sagt zu, dass die Seite bis zum ${leadWindow.gueltig_bis_de} abrufbar ist.\n` +
+    `Erst deployen, dann drucken — sonst landet der Brief mit einer 404 beim Empfänger.\n\n` +
     `Kein Astro-Code nötig: Astro serviert alles unter public/ unverändert statisch.\n` +
     `Die Deck-Vorschau ist ein Screenshot, der aufs PDF verlinkt — kein Live-Embed erforderlich.\n`);
 

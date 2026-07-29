@@ -15,6 +15,7 @@ import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { collectSocialProfiles } from "./lib/social-links.js";
 
 const MAX_EXTRA_PAGES = 6; // zusätzlich zur Homepage
 const MAX_IMAGES_DOWNLOAD = 24;
@@ -216,6 +217,25 @@ async function extractRawSignals(page) {
       meta_description: document.querySelector('meta[name="description"]')?.content || null,
       lang: document.documentElement.lang || null,
     };
+  });
+}
+
+/**
+ * Externe Links auf Social-Plattformen der aktuellen Seite. Die eigentliche
+ * Bewertung (Profil vs. Share-Button) passiert in lib/social-links.js —
+ * hier wird nur grob vorgefiltert, damit die Payload klein bleibt.
+ */
+async function collectSocialHrefs(page) {
+  return page.evaluate(() => {
+    const treffer = new Set();
+    document.querySelectorAll("a[href]").forEach((a) => {
+      const href = a.getAttribute("href") || "";
+      if (!/linkedin|instagram|facebook|youtube|youtu\.be|xing|tiktok/i.test(href)) return;
+      try {
+        treffer.add(new URL(href, location.href).href);
+      } catch { /* unbrauchbare href überspringen */ }
+    });
+    return [...treffer];
   });
 }
 
@@ -533,6 +553,7 @@ export async function crawl(startUrl, outputRoot = "output") {
 
     // ── Alle Seiten crawlen: HTML, Fullpage-Screenshot, Text, Assets ──
     const pages = [];
+    const socialHrefs = [];
     let subpageShotTaken = false;
     for (let i = 0; i < pageUrls.length; i++) {
       const pageUrl = pageUrls[i];
@@ -560,6 +581,9 @@ export async function crawl(startUrl, outputRoot = "output") {
         // Assets VOR der Textextraktion einsammeln — extractPageText räumt
         // Noise-Knoten aus dem Live-DOM.
         if (i > 0) mergePageAssets(await collectPageAssets(page), pageUrl);
+        // Social-Links VOR extractPageText: die Textextraktion räumt Footer-
+        // und Noise-Knoten aus dem Live-DOM, dort hängen genau diese Links.
+        for (const href of await collectSocialHrefs(page)) socialHrefs.push({ href, seite: pageUrl });
         const text = await extractPageText(page);
         pages.push({ url: pageUrl, html_file: path.relative(outDir, htmlFile), text });
         console.log(`  ✓ ${pageUrl} (${text.length} Zeichen Text)`);
@@ -605,6 +629,17 @@ export async function crawl(startUrl, outputRoot = "output") {
     console.log(`  Assets: ${assets.logo.length} Logo(s), ${assets.bilder.length} Bild(er) von ${pages.length} Seiten`);
 
     // ── node-vibrant als Farb-Cross-Check über den Homepage-Screenshot ──
+    // Social-Profile deterministisch aus den eingesammelten Links ableiten.
+    const { social, fundstellen } = collectSocialProfiles(socialHrefs);
+    rawSignals.social_profile = social;
+    rawSignals.social_fundstellen = fundstellen;
+    const gefunden = Object.entries(social).filter(([, url]) => url).map(([key]) => key);
+    console.log(
+      gefunden.length
+        ? `  Social-Profile verlinkt: ${gefunden.join(", ")}`
+        : "  Social-Profile: keine von der Website aus verlinkt"
+    );
+
     rawSignals.vibrant_palette = await vibrantPalette(shotTop);
     rawSignals.asset_urls = {
       logoCandidates: logoUrls,

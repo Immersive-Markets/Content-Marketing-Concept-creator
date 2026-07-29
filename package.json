@@ -14,7 +14,10 @@
     "derive": "node --env-file-if-exists=.env derive.js",
     "generate": "node --env-file-if-exists=.env generate.js",
     "render": "node --env-file-if-exists=.env render.js",
+    "brief": "node --env-file-if-exists=.env brief.js",
     "package": "node --env-file-if-exists=.env pipeline.js",
+    "deploy": "node --env-file-if-exists=.env deploy.js",
+    "briefe": "node --env-file-if-exists=.env briefe.js",
     "start": "node --env-file-if-exists=.env leadmagnet.js"
   },
   "dependencies": {

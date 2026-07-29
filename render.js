@@ -16,15 +16,19 @@ import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import QRCode from "qrcode";
-import { readJson, writeText, ensureDir, emptyDir, asArray } from "./lib/io.js";
+import { readJson, writeText, ensureDir, emptyDir, asArray, dataUri } from "./lib/io.js";
 import { slugify, escapeHtml } from "./lib/text.js";
 import { layoutMeta } from "./lib/layout.js";
 import { channelCards, pillarCards, planRows, seoRows, seoRecs } from "./lib/content-sections.js";
 import { SOCIAL_LAYOUTS } from "./social-layouts.js";
 import { renderDeck } from "./deck.js";
 import { writeLanding } from "./landing.js";
+import { writeBrief } from "./brief.js";
+import { writeLeadWindow } from "./lib/lead-window.js";
 import { generateImage, hasOpenRouterKey, DEFAULT_IMAGE_MODEL } from "./lib/openrouter-image.js";
 import { buildBrandBlock, buildPostPrompt } from "./lib/social-image-prompt.js";
+import { analyseLogoTon } from "./lib/logo-tone.js";
+import { din5008Css, din5008Seite } from "./lib/din5008.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -33,21 +37,6 @@ const IM_BRAND_DEFAULTS = {
   person: { name: "Felix Binder", role: "Inhaber · Marketing & Design", email: "info@immersive-markets.de", phone: null, address: null, linkedin: null },
   process_steps: null,
 };
-
-function mimeFor(file) {
-  const ext = path.extname(file).toLowerCase();
-  return {
-    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".webp": "image/webp", ".svg": "image/svg+xml", ".gif": "image/gif", ".ico": "image/x-icon",
-  }[ext] || "application/octet-stream";
-}
-
-function dataUri(outDir, relativePath) {
-  if (!relativePath) return null;
-  const file = path.resolve(outDir, relativePath);
-  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return null;
-  return `data:${mimeFor(file)};base64,${fs.readFileSync(file).toString("base64")}`;
-}
 
 /** Farben + Fonts aus dem CI-Profil als Render-Theme. */
 function themeFromProfile(profile) {
@@ -146,24 +135,6 @@ function paletteFor(colorway, theme) {
 function logoMarkup(logo, alt, className = "logo") {
   if (!logo) return `<div class="${className} logo-text">${escapeHtml(alt)}</div>`;
   return `<img class="${className}" src="${logo}" alt="${escapeHtml(alt)}">`;
-}
-
-/**
- * Erkennt (fast) weiße SVG-Logos — die sind für dunkle Website-Header
- * gezeichnet und wären auf weißen Druckflächen (Briefbogen, Flyer-Kopf,
- * Visitenkarten-Vorderseite) unsichtbar. Solche Logos werden dort per
- * brightness(0) als dunkle Silhouette gerendert.
- */
-function logoNeedsDarkening(outDir, relativePath) {
-  if (!relativePath || !relativePath.toLowerCase().endsWith(".svg")) return false;
-  const file = path.resolve(outDir, relativePath);
-  if (!fs.existsSync(file)) return false;
-  const svg = fs.readFileSync(file, "utf8");
-  const colors = [...svg.matchAll(/(?:fill|stroke|stop-color)\s*[:=]\s*["']?(#[0-9a-f]{3,6}\b|white)/gi)]
-    .map((m) => (m[1].toLowerCase() === "white" ? "#ffffff" : m[1]));
-  if (!colors.length) return false; // ohne Farbangaben rendert SVG schwarz
-  const light = colors.filter((hex) => relLuminance(hex) > 0.75).length;
-  return light / colors.length >= 0.5;
 }
 
 // ── Social-Motiv (1080x1080) ─────────────────────────────────────────────
@@ -310,46 +281,96 @@ ${flyerFoot(contact, qrData)}
 </div>`);
 }
 
-/** Briefkopf + Fußzeile, geteilt von Briefbogen und Rechnungsvorlage. */
-function stationeryFrame(st, theme, logo, bodyHtml) {
+/**
+ * Briefkopf, Anschriftfeld und Fußzeile für Briefbogen und Rechnungsvorlage —
+ * auf demselben DIN-5008-Raster wie mein eigenes Anschreiben (lib/din5008.js).
+ * Der Kunde bekommt damit dieselbe Sorgfalt wie der Absender: Falzmarken,
+ * Lochmarke, Fensterumschlag-Position, Infoblock.
+ */
+function stationeryDoc(st, theme, logo, { anschrift, infoblock = "", betreff = "", inhalt = "", extraCss = "" }) {
   // Manche Adressen beginnen bereits mit dem Firmennamen — dann nicht doppeln.
   const address = st.contact.address || "";
   const sender = address.trim().toLowerCase().startsWith(st.company_name.trim().toLowerCase())
     ? address
     : `${st.company_name}${address ? ` · ${address}` : ""}`;
-  return a4Doc(theme, `
-.head{display:flex;justify-content:flex-end;align-items:flex-start;padding:12mm 20mm 0}
-.logo{max-width:42mm;max-height:20mm;filter:${theme.logoOnLight}}.logo-text{font-size:20px;font-weight:800;color:${theme.primary}}
-.rule{height:1.6mm;background:${theme.accent};margin:6mm 20mm 0;border-radius:1mm}
-.sender{position:absolute;top:45mm;left:20mm;font-size:8pt;color:#8a93a6;border-bottom:.3mm solid #d8dce4;padding-bottom:1mm;width:85mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.recipient{position:absolute;top:52mm;left:20mm;width:85mm;font-size:11pt;line-height:1.5}
-.content{position:absolute;top:98mm;left:20mm;right:20mm;bottom:42mm;font-size:11pt}
-.foot{position:absolute;left:0;right:0;bottom:0;border-top:.4mm solid ${theme.primary};padding:5mm 20mm 7mm;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8mm;font-size:7.6pt;line-height:1.7;color:#4a5164}
-.foot strong{display:block;color:${theme.primary};font-size:8pt;margin-bottom:1mm}`,
-    `<div class="head">${logoMarkup(logo, st.company_name)}</div><div class="rule"></div>
-<div class="sender">${escapeHtml(sender)}</div>
-${bodyHtml}
-<div class="foot">
-<div><strong>${escapeHtml(st.company_name)}</strong>${fill(st.contact.address)}</div>
+
+  const briefTheme = {
+    ink: theme.text,
+    akzent: theme.accent,
+    line: "#d8dce4",
+    muted: "#8a93a6",
+    bodyFont: theme.bodyFont,
+    headingFont: theme.headingFont,
+  };
+
+  return a4Doc(theme, `${din5008Css(briefTheme)}
+/* Feste Breite: SVG-Logos ohne intrinsische Größe kollabieren im absolut
+   positionierten Briefkopf sonst auf 0 und fehlen komplett. */
+.briefkopf .logo{width:42mm;max-height:20mm;object-fit:contain;object-position:right center;filter:${theme.logoOnLight}}
+.logo-text{font-size:20px;font-weight:800;color:${theme.primary};text-align:right}
+.brieffuss{border-top:.4mm solid ${theme.primary};padding-top:4mm;display:grid;grid-template-columns:1fr 1fr 1fr;gap:8mm;font-size:7.6pt;line-height:1.7;color:#4a5164}
+.brieffuss strong{display:block;color:${theme.primary};font-size:8pt;margin-bottom:1mm}
+.ib-label{font-family:${theme.headingFont};font-weight:700;color:${theme.primary};font-size:8.5pt;margin-bottom:2mm}
+${extraCss}`,
+    din5008Seite({
+      akzentbalken: true,
+      kopf: logoMarkup(logo, st.company_name),
+      ruecksende: escapeHtml(sender),
+      anschrift,
+      infoblock,
+      betreff,
+      inhalt,
+      fuss: `<div><strong>${escapeHtml(st.company_name)}</strong>${fill(st.contact.address)}</div>
 <div><strong>Kontakt</strong>Telefon: ${fill(st.contact.phone)}<br>E-Mail: ${fill(st.contact.email)}<br>Web: ${escapeHtml(st.website)}</div>
-<div><strong>Rechtsangaben</strong>USt-IdNr.: ${fill(st.legal.ust_id)}<br>Handelsregister: ${fill(st.legal.handelsregister)}<br>Registergericht: ${fill(st.legal.registergericht)}</div>
-</div>`);
+<div><strong>Rechtsangaben</strong>USt-IdNr.: ${fill(st.legal.ust_id)}<br>Handelsregister: ${fill(st.legal.handelsregister)}<br>Registergericht: ${fill(st.legal.registergericht)}</div>`,
+    }));
 }
 
-function briefbogenHtml(st, theme, logo) {
-  return stationeryFrame(st, theme, logo, `
-<div class="recipient"><em class="fill">Name und Anschrift des Empfängers</em></div>
-<div class="content"></div>`);
+/**
+ * Briefbogen. `muster: true` füllt das Blatt mit grauem Beispieltext — nur für
+ * die Vorschau in Brief und Landingpage. Das ausgelieferte PDF bleibt leer,
+ * sonst wäre die Vorlage unbrauchbar.
+ */
+function briefbogenHtml(st, theme, logo, { muster = false } = {}) {
+  const musterCss = `
+.muster-text p{font-size:10.5pt;line-height:1.6;margin-bottom:4mm;color:#b9bfcc}
+.muster-text .betreff-zeile{font-weight:700;color:#9aa1b0;margin-bottom:6mm;font-size:11pt}
+.muster-bar{height:2.6mm;background:#e7eaf0;border-radius:1mm;margin-bottom:2.2mm}
+.muster-bar.kurz{width:62%}
+.muster-hinweis{margin-top:14mm;font-size:7.5pt;color:#a9b0be;font-style:italic}`;
+
+  const musterInhalt = `<div class="muster-text">
+<div class="betreff-zeile">Betreff Ihres Schreibens</div>
+<p>Sehr geehrte Damen und Herren,</p>
+<div class="muster-bar"></div><div class="muster-bar"></div><div class="muster-bar kurz"></div>
+<div style="height:6mm"></div>
+<div class="muster-bar"></div><div class="muster-bar"></div><div class="muster-bar"></div><div class="muster-bar kurz"></div>
+<div style="height:8mm"></div>
+<p>Mit freundlichen Grüßen</p>
+</div>
+<div class="muster-hinweis">Beispielbelegung — das gelieferte PDF ist leer und direkt beschreibbar.</div>`;
+
+  return stationeryDoc(st, theme, logo, {
+    anschrift: muster
+      ? ['<span class="fill">Musterfirma GmbH</span>', '<span class="fill">Musterstraße 1</span>', '<span class="fill">12345 Musterstadt</span>']
+      : ['<em class="fill">Name und Anschrift des Empfängers</em>'],
+    infoblock: `<dl>
+<dt>Ansprechpartner</dt><dd><em class="fill">${muster ? "Max Mustermann" : "Bitte ergänzen"}</em></dd>
+<dt>Telefon</dt><dd>${fill(st.contact.phone)}</dd>
+<dt>E-Mail</dt><dd>${fill(st.contact.email)}</dd>
+<dt>Datum</dt><dd><em class="fill">${muster ? "01.01.2026" : "Bitte ergänzen"}</em></dd>
+</dl>`,
+    inhalt: muster ? musterInhalt : "",
+    extraCss: muster ? musterCss : "",
+  });
 }
 
 function rechnungHtml(st, theme, logo) {
   // Musterbeträge, die rechnerisch aufgehen — als Vorlage erkennbar, nicht als echte Rechnung.
-  return stationeryFrame(st, theme, logo, `
-<style>
-.muster{position:absolute;top:14mm;left:20mm;background:${theme.accent};color:${theme.primary};font-weight:800;font-size:10pt;letter-spacing:.12em;padding:1.6mm 4mm;border-radius:99mm}
-.meta{position:absolute;top:50mm;right:20mm;width:58mm;font-size:9.5pt;line-height:2}
-.meta .row{display:flex;justify-content:space-between;border-bottom:.2mm solid #e3e6ec}
-.content h1{font-family:${theme.headingFont};color:${theme.primary};font-size:17pt;margin:0 0 6mm}
+  const css = `
+.muster{position:absolute;top:14mm;left:25mm;background:${theme.accent};color:${theme.primary};font-weight:800;font-size:10pt;letter-spacing:.12em;padding:1.6mm 4mm;border-radius:99mm}
+.meta .row{display:flex;justify-content:space-between;border-bottom:.2mm solid #e3e6ec;font-size:8.5pt;line-height:1.9}
+.brieftext h1{font-family:${theme.headingFont};color:${theme.primary};font-size:17pt;margin:0 0 6mm}
 table{width:100%;border-collapse:collapse;font-size:9.5pt}
 th{text-align:left;color:${theme.primary};font-size:8pt;text-transform:uppercase;letter-spacing:.06em;border-bottom:.5mm solid ${theme.primary};padding:2mm 2mm}
 td{padding:2.6mm 2mm;border-bottom:.2mm solid #e3e6ec}
@@ -357,15 +378,17 @@ td{padding:2.6mm 2mm;border-bottom:.2mm solid #e3e6ec}
 .sums{margin-top:5mm;margin-left:auto;width:70mm;font-size:9.5pt}
 .sums .row{display:flex;justify-content:space-between;padding:1.6mm 2mm}
 .sums .total{border-top:.5mm solid ${theme.primary};font-weight:800;color:${theme.primary};font-size:11pt}
-.note{margin-top:8mm;font-size:8.5pt;color:#8a93a6}</style>
-<div class="muster">MUSTER — VORLAGE</div>
-<div class="recipient"><em class="fill">Name und Anschrift des Empfängers</em></div>
-<div class="meta">
+.note{margin-top:8mm;font-size:8.5pt;color:#8a93a6}`;
+
+  return stationeryDoc(st, theme, logo, {
+    extraCss: css,
+    anschrift: ['<em class="fill">Name und Anschrift des Empfängers</em>'],
+    infoblock: `<div class="ib-label">Rechnung</div><div class="meta">
 <div class="row"><span>Rechnungsnr.</span><em class="fill">Bitte ergänzen</em></div>
 <div class="row"><span>Rechnungsdatum</span><em class="fill">Bitte ergänzen</em></div>
 <div class="row"><span>Leistungsdatum</span><em class="fill">Bitte ergänzen</em></div>
-</div>
-<div class="content">
+</div>`,
+    inhalt: `<div class="muster">MUSTER — VORLAGE</div>
 <h1>Rechnung</h1>
 <table><thead><tr><th>Pos.</th><th>Bezeichnung</th><th class="num">Menge</th><th class="num">Einzelpreis</th><th class="num">Gesamt</th></tr></thead>
 <tbody>
@@ -377,8 +400,8 @@ td{padding:2.6mm 2mm;border-bottom:.2mm solid #e3e6ec}
 <div class="row"><span>zzgl. 19 % USt.</span><span>285,00 €</span></div>
 <div class="row total"><span>Rechnungsbetrag</span><span>1.785,00 €</span></div>
 </div>
-<div class="note">Alle Positionen und Beträge sind Musterdaten. Pflichtangaben nach § 14 UStG vor Verwendung prüfen: Namen und Anschriften beider Parteien, Steuernummer oder USt-IdNr., Rechnungsnummer, Ausstellungs- und Leistungsdatum, Menge und Art der Leistung, Entgelt, Steuersatz und Steuerbetrag.</div>
-</div>`);
+<div class="note">Alle Positionen und Beträge sind Musterdaten. Pflichtangaben nach § 14 UStG vor Verwendung prüfen: Namen und Anschriften beider Parteien, Steuernummer oder USt-IdNr., Rechnungsnummer, Ausstellungs- und Leistungsdatum, Menge und Art der Leistung, Entgelt, Steuersatz und Steuerbetrag.</div>`,
+  });
 }
 
 // ── HTML-Report ──────────────────────────────────────────────────────────
@@ -406,12 +429,15 @@ function reportHtml(input, pkg, renderedFiles, theme, logo) {
 
 // ── Orchestrierung ───────────────────────────────────────────────────────
 
-export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = {}) {
+export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), offline = false } = {}) {
   const profile = readJson(path.join(outDir, "ci-profile.json"));
   const input = readJson(path.join(outDir, "strategy", "marketing-input.json"));
   const pkg = readJson(path.join(outDir, "marketing-package.json"));
+  // Ein Zeitfenster je Lauf — Landingpage und Brief müssen dasselbe Datum nennen.
+  writeLeadWindow(outDir);
   const theme = themeFromProfile(profile);
-  theme.logoOnLight = logoNeedsDarkening(outDir, input.asset_selection.logo) ? "brightness(0)" : "none";
+  // logoOnLight wird gemessen, sobald die Playwright-Page steht (siehe unten).
+  theme.logoOnLight = "none";
   const logo = dataUri(outDir, input.asset_selection.logo);
   const renderedDir = ensureDir(path.join(outDir, "rendered"));
   const socialDir = emptyDir(path.join(renderedDir, "social"));
@@ -433,6 +459,14 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
   }
   const page = await browser.newPage();
   const renderedFiles = { social: [], cards: [] };
+
+  // Logo-Ton messen: Ein für dunkle Header gezeichnetes Logo (weiße Wortmarke)
+  // wäre auf Briefbogen, Flyer und Visitenkarte unsichtbar und wird dort als
+  // dunkle Silhouette gedruckt. Gemessen wird an gerasterten Pixeln, nicht an
+  // Farbangaben im Quelltext — siehe lib/logo-tone.js.
+  const logoTon = await analyseLogoTon(page, logo);
+  theme.logoOnLight = logoTon.dunkeln ? "brightness(0)" : "none";
+  console.log(`  Logo auf hellem Grund: ${logoTon.dunkeln ? "abgedunkelt" : "unverändert"} (${logoTon.grund})`);
 
   try {
     // Logo einmal als Raster-Referenz (SVG-Logos lehnt Gemini sonst ab).
@@ -517,9 +551,13 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
 
     if (pkg.stationery) {
       const printDir = emptyDir(path.join(renderedDir, "print"));
+      // Das PDF bleibt leer (sonst ist die Vorlage unbrauchbar); die Vorschau
+      // zeigt einen grau angedeuteten Musterbrief — ein weißes Blatt verkauft
+      // das Stück auf Brief und Landingpage sonst unter Wert.
       const briefHtml = briefbogenHtml(pkg.stationery, theme, logo);
       await pdfFromHtml(page, briefHtml, path.join(printDir, "briefbogen-a4.pdf"));
-      await screenshotHtml(page, briefHtml, path.join(printDir, "briefbogen-preview.png"), A4_PX.width, A4_PX.height);
+      const briefMusterHtml = briefbogenHtml(pkg.stationery, theme, logo, { muster: true });
+      await screenshotHtml(page, briefMusterHtml, path.join(printDir, "briefbogen-preview.png"), A4_PX.width, A4_PX.height);
       const invoiceHtml = rechnungHtml(pkg.stationery, theme, logo);
       await pdfFromHtml(page, invoiceHtml, path.join(printDir, "rechnung-vorlage-a4.pdf"));
       await screenshotHtml(page, invoiceHtml, path.join(printDir, "rechnung-preview.png"), A4_PX.width, A4_PX.height);
@@ -566,6 +604,18 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey() } = 
     `  ${renderedFiles.social.length} Social-Motive, ${renderedFiles.cards.length * 2} Visitenkarten-Seiten` +
     (extras.length ? `, ${extras.join(", ")}` : "")
   );
+
+  // Akquise-Brief als letzter Schritt: er zeigt die gerenderten Erzeugnisse und
+  // verweist auf die Landingpage. Seine Warnungen sollen die letzte Ausgabe des
+  // Laufs sein. Im Offline-Modus bewusst NICHT — ein gedruckter Brief mit
+  // Platzhaltertext wäre nach dem Versand nicht mehr einzufangen.
+  if (offline) {
+    console.log("  ℹ Offline-Modus: Akquise-Brief übersprungen (kein Platzhaltertext auf Papier).");
+  } else {
+    renderedFiles.brief = await writeBrief(outDir);
+    writeText(path.join(renderedDir, "render-manifest.json"), `${JSON.stringify(renderedFiles, null, 2)}\n`);
+  }
+
   return reportFile;
 }
 
