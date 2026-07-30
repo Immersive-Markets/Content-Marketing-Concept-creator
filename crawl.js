@@ -242,7 +242,7 @@ async function collectSocialHrefs(page) {
 
 /** Asset-URLs + Metadaten auf der aktuellen Seite einsammeln. */
 async function collectPageAssets(page) {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
     const abs = (u) => {
       if (!u) return null;
       try { return new URL(u, location.href).href; } catch { return null; }
@@ -269,6 +269,95 @@ async function collectPageAssets(page) {
         }
       });
 
+    // Manche Seiten haben im Header überhaupt kein <img>, sondern ein Inline-SVG,
+    // das per <use> in eine Sprite-Datei zeigt:
+    //   <a href="/de/"><svg><use xlink:href="…/sprite.svg#logo-colored"></svg></a>
+    // Der Selektor oben findet dann nichts und das ganze Marketingpaket bleibt
+    // ohne Logo. Gesucht wird deshalb zusätzlich das SVG im „zur Startseite“-Link
+    // — und bewusst NUR dort: `header svg` oder `.logo svg` würden Menü-Icons und
+    // Partnerlogos als Firmenlogo mit einsammeln.
+    const istStartseitenLink = (a) => {
+      const roh = (a.getAttribute("href") || "").trim();
+      // Reine Sprungmarken zeigen auf den aktuellen Pfad — auf der Startseite
+      // sähe jeder "#"-Link (Suche, Menü) sonst wie der Logo-Link aus.
+      if (!roh || roh.startsWith("#") || /^javascript:/i.test(roh)) return false;
+      let ziel;
+      try { ziel = new URL(roh, location.href); } catch { return false; }
+      if (ziel.origin !== location.origin) return false;
+      const segmente = ziel.pathname.split("/").filter(Boolean);
+      // "/" oder Root mit einem einzelnen Sprachsegment ("/de/", "/en-us/").
+      return segmente.length === 0 ||
+        (segmente.length === 1 && /^[a-z]{2}(-[a-z]{2})?$/i.test(segmente[0]));
+    };
+
+    // Aus der Sprite-Datei dürfen nur nicht-zeichnende Hilfsknoten mitkommen:
+    // Verläufe, Masken und <style> werden aus dem Symbol per url(#id) bzw. per
+    // Klasse referenziert und fehlten in der Einzeldatei sonst.
+    const HILFSKNOTEN = /^(style|lineargradient|radialgradient|clippath|mask|pattern|filter)$/i;
+    // XMLSerializer statt outerHTML: nur er schreibt das xmlns-Attribut, ohne
+    // das eine gespeicherte .svg-Datei nicht rendert.
+    const serialisiere = (knoten) => new XMLSerializer().serializeToString(knoten);
+
+    /**
+     * Baut aus dem Header-SVG eine eigenständige, renderfähige SVG-Datei.
+     * Die Sprite-Datei direkt zu speichern hilft nicht: <symbol>-Inhalte sind
+     * unsichtbar, solange sie niemand per <use> aufruft.
+     */
+    const eigenstaendigesSvg = async (svg) => {
+      const use = svg.querySelector("use");
+      const ref = use?.getAttribute("href") || use?.getAttribute("xlink:href") || "";
+      const [datei, id] = ref.split("#");
+      // Kein <use>-Verweis: das Markup ist schon vollständig.
+      if (!id) return { markup: serialisiere(svg), quelle: null };
+
+      let wurzel = document.documentElement; // <use href="#id"> — Symbol steht auf der Seite
+      let quelle = null;
+      if (datei) {
+        const spriteUrl = abs(datei);
+        if (!spriteUrl) return null;
+        try {
+          const res = await fetch(spriteUrl, { credentials: "same-origin" });
+          if (!res.ok) return null;
+          const doc = new DOMParser().parseFromString(await res.text(), "image/svg+xml");
+          if (doc.querySelector("parsererror")) return null;
+          wurzel = doc.documentElement;
+          quelle = `${spriteUrl}#${id}`;
+        } catch { return null; }
+      }
+
+      const symbol = wurzel.querySelector(`[id="${CSS.escape(id)}"]`);
+      if (!symbol) return null;
+      const inhalt = [...symbol.childNodes].map(serialisiere).join("");
+      if (!inhalt.trim()) return null;
+      const viewBox = symbol.getAttribute("viewBox") || svg.getAttribute("viewBox");
+      const hilfen = [...wurzel.children]
+        .flatMap((el) => (el.tagName.toLowerCase() === "defs" ? [...el.children] : [el]))
+        .filter((el) => HILFSKNOTEN.test(el.tagName))
+        .map(serialisiere)
+        .join("");
+      return {
+        markup:
+          '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"' +
+          `${viewBox ? ` viewBox="${viewBox}"` : ""}>${hilfen}${inhalt}</svg>`,
+        quelle,
+      };
+    };
+
+    const svgLogoCandidates = [];
+    for (const a of document.querySelectorAll("a[href]")) {
+      if (svgLogoCandidates.length) break; // der erste Startseiten-Link ist der Kopf-Link
+      if (!istStartseitenLink(a)) continue;
+      const svg = a.querySelector("svg");
+      if (!svg) continue;
+      const gebaut = await eigenstaendigesSvg(svg);
+      if (!gebaut) continue;
+      svgLogoCandidates.push({
+        svgMarkup: gebaut.markup,
+        quelle_url: gebaut.quelle,
+        alt: (a.getAttribute("aria-label") || svg.querySelector("title")?.textContent || "").trim() || null,
+      });
+    }
+
     const images = [];
     const seenImages = new Set();
     document.querySelectorAll("img").forEach((img) => {
@@ -294,6 +383,7 @@ async function collectPageAssets(page) {
 
     return {
       logoCandidates: logoCandidates.slice(0, 8),
+      svgLogoCandidates,
       images: images.slice(0, 25),
       ogImage,
       favicon,
@@ -488,10 +578,23 @@ export async function crawl(startUrl, outputRoot = "output") {
 
   // Asset-Akkumulatoren über alle Seiten (URL-dedupliziert)
   const collectedLogos = new Map();  // url -> { alt, breite, hoehe, quelle_seite }
+  // Header-SVGs haben keine eigene Bild-URL — dedupliziert wird über das Markup.
+  const collectedSvgLogos = new Map(); // markup -> { alt, quelle_url, quelle_seite }
   const collectedImages = new Map(); // url -> { alt, breite, hoehe, quelle_seite }
   let favicon = null;
 
   const mergePageAssets = (pageAssets, pageUrl) => {
+    for (const cand of pageAssets.svgLogoCandidates ?? []) {
+      if (!collectedSvgLogos.has(cand.svgMarkup)) {
+        collectedSvgLogos.set(cand.svgMarkup, {
+          alt: cand.alt,
+          // Ohne Sprite-Datei gibt es keine Asset-URL: dann die Seite selbst
+          // nennen, damit der Eintrag nachvollziehbar bleibt.
+          quelle_url: cand.quelle_url ?? `${pageUrl}#header-logo-svg`,
+          quelle_seite: pageUrl,
+        });
+      }
+    }
     for (const cand of pageAssets.logoCandidates) {
       if (!collectedLogos.has(cand.url)) {
         collectedLogos.set(cand.url, {
@@ -614,12 +717,33 @@ export async function crawl(startUrl, outputRoot = "output") {
 
     // Logos als Objekte mit Quell-URL und Maßen — ohne das Mapping URL→Datei
     // kann derive.js die vom LLM erkannte primaer_url keiner Datei zuordnen.
+    let logoNr = 0;
+
+    // Das Header-SVG zuerst: es stammt aus dem „zur Startseite“-Link und ist
+    // damit die verlässlichste Quelle. Vor den <img>-Kandidaten, damit auch die
+    // letzte Stufe von resolveLogo() (erstes Asset) das echte Logo trifft.
+    // Kein Download nötig — das Markup steht schon fest.
+    for (const [markup, meta] of [...collectedSvgLogos].slice(0, 2)) {
+      const f = path.join(logoDir, `logo-${++logoNr}.svg`);
+      fs.writeFileSync(f, markup);
+      const ausDatei = masseAusDatei(f);
+      assets.logo.push({
+        pfad: path.relative(outDir, f),
+        quelle_url: meta.quelle_url,
+        quelle_seite: meta.quelle_seite,
+        alt_text: meta.alt,
+        breite: ausDatei.breite,
+        hoehe: ausDatei.hoehe,
+        rolle: "logo",
+      });
+    }
+
     const logoUrls = [...collectedLogos.keys()].slice(0, 8);
-    for (let i = 0; i < logoUrls.length; i++) {
-      const url = logoUrls[i];
+    for (const url of logoUrls) {
       const meta = collectedLogos.get(url);
-      const f = await downloadAsset(context, url, logoDir, `logo-${i + 1}`);
+      const f = await downloadAsset(context, url, logoDir, `logo-${logoNr + 1}`);
       if (f) {
+        logoNr++;
         // Maße aus der Datei schlagen die DOM-Werte: Chromium meldet für SVG
         // ohne width/height pauschal 150x150, womit eine 195x34-Wortmarke
         // quadratisch aussähe und der Wortmarken-Heuristik entginge.
@@ -678,6 +802,8 @@ export async function crawl(startUrl, outputRoot = "output") {
     rawSignals.vibrant_palette = await vibrantPalette(shotTop);
     rawSignals.asset_urls = {
       logoCandidates: logoUrls,
+      // Header-SVGs aus dem Startseiten-Link (Sprite-Verweis oder Seiten-URL).
+      svgLogos: [...collectedSvgLogos.values()].map((m) => m.quelle_url),
       favicon,
       bilder_gesamt: collectedImages.size,
     };
