@@ -12,6 +12,7 @@
 
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { chromium } from "playwright";
 import { readJson, writeJson, asArray } from "./lib/io.js";
 import { createValidator, assertValid } from "./lib/validate.js";
 import { cleanWhitespace, includesAny, stripLegalSuffix } from "./lib/text.js";
@@ -175,7 +176,7 @@ function derivePillars(profile) {
 
 // ── Hauptfunktion ────────────────────────────────────────────────────────
 
-export function deriveMarketingInput(outDir) {
+export async function deriveMarketingInput(outDir, { page = null } = {}) {
   const profile = readJson(path.join(outDir, "ci-profile.json"));
 
   // SEO/GEO-Audit: deterministisch aus den gespeicherten Seiten-HTMLs.
@@ -250,7 +251,21 @@ export function deriveMarketingInput(outDir) {
   // Logo NICHT einfach [0] — das ist in DOM-Reihenfolge oft ein Header-Icon.
   // resolveLogo() zieht die vom LLM erkannte primaer_url heran (siehe lib/logo.js).
   const logo = resolveLogo(profile, outDir);
-  const logoVarianten = resolveLogoVarianten(profile, outDir, logo);
+  // Die Hell/Dunkel-Fassung wird gemessen, nicht geraten: dafür braucht
+  // lib/logo-tone.js eine Page, die das Logo rastert. Keine Live-Website nötig
+  // — es geht nur um lokale Dateien als data-URI. Muster wie in brief.js.
+  let ownBrowser = null;
+  let tonPage = page;
+  if (logo && !tonPage) {
+    ownBrowser = await chromium.launch({ headless: true });
+    tonPage = await ownBrowser.newPage();
+  }
+  let logoVarianten;
+  try {
+    logoVarianten = await resolveLogoVarianten(tonPage, profile, outDir, logo);
+  } finally {
+    if (ownBrowser) await ownBrowser.close();
+  }
   const input = {
     meta: {
       created_at: new Date().toISOString(),
@@ -323,7 +338,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     process.exit(1);
   }
   try {
-    deriveMarketingInput(outDir);
+    await deriveMarketingInput(outDir);
   } catch (error) {
     console.error(error.message);
     if (error.validationErrors) console.error(JSON.stringify(error.validationErrors, null, 2));

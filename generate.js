@@ -1073,7 +1073,7 @@ function buildQa(input, profile, parts, layoutStats, audit, { offline = false } 
 export async function generateMarketingPackage(outDir, { offline = false } = {}) {
   const profile = readJson(path.join(outDir, "ci-profile.json"));
   const inputFile = path.join(outDir, "strategy", "marketing-input.json");
-  const input = fs.existsSync(inputFile) ? readJson(inputFile) : deriveMarketingInput(outDir);
+  const input = fs.existsSync(inputFile) ? readJson(inputFile) : await deriveMarketingInput(outDir);
 
   // Audit ist deterministisch: fehlt die Datei (alter derive-Stand), direkt erzeugen.
   const auditFile = path.join(outDir, "strategy", "seo-audit.json");

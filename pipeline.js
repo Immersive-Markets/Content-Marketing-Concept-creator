@@ -14,7 +14,7 @@ import { deployLanding } from "./deploy.js";
 import { collectBriefe } from "./briefe.js";
 
 export async function runPackagePipeline(outDir, { offline = false, deploy = false, siteDir = null } = {}) {
-  deriveMarketingInput(outDir);
+  await deriveMarketingInput(outDir);
   await generateMarketingPackage(outDir, { offline });
   // Offline = deterministischer Testlauf ohne API: auch die Bilder per HTML,
   // und kein Akquise-Brief (der darf nie mit Platzhaltertext entstehen).

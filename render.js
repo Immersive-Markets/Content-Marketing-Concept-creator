@@ -24,7 +24,7 @@ import { slugify, escapeHtml } from "./lib/text.js";
 import { layoutMeta } from "./lib/layout.js";
 import { artDirection, resolveColorway } from "./lib/art-direction.js";
 import { passendeVarianten, A5_PX } from "./flyer-layouts.js";
-import { logoNeedsDarkening } from "./lib/logo.js";
+import { analyseLogoTon } from "./lib/logo-tone.js";
 import { channelCards, pillarCards, planRows, seoRows, seoRecs } from "./lib/content-sections.js";
 import { SOCIAL_LAYOUTS } from "./social-layouts.js";
 import { renderDeck } from "./deck.js";
@@ -314,7 +314,6 @@ function briefbogenHtml(st, theme, logo, { muster = false } = {}) {
 function rechnungHtml(st, theme, logo) {
   // Musterbeträge, die rechnerisch aufgehen — als Vorlage erkennbar, nicht als echte Rechnung.
   const css = `
-.muster{position:absolute;top:14mm;left:25mm;background:${theme.accent};color:${theme.primary};font-weight:800;font-size:10pt;letter-spacing:.12em;padding:1.6mm 4mm;border-radius:99mm}
 .meta .row{display:flex;justify-content:space-between;border-bottom:.2mm solid #e3e6ec;font-size:8.5pt;line-height:1.9}
 .brieftext h1{font-family:${theme.headingFont};color:${theme.primary};font-size:17pt;margin:0 0 6mm}
 table{width:100%;border-collapse:collapse;font-size:9.5pt}
@@ -334,8 +333,7 @@ td{padding:2.6mm 2mm;border-bottom:.2mm solid #e3e6ec}
 <div class="row"><span>Rechnungsdatum</span><em class="fill">Bitte ergänzen</em></div>
 <div class="row"><span>Leistungsdatum</span><em class="fill">Bitte ergänzen</em></div>
 </div>`,
-    inhalt: `<div class="muster">MUSTER — VORLAGE</div>
-<h1>Rechnung</h1>
+    inhalt: `<h1>Rechnung</h1>
 <table><thead><tr><th>Pos.</th><th>Bezeichnung</th><th class="num">Menge</th><th class="num">Einzelpreis</th><th class="num">Gesamt</th></tr></thead>
 <tbody>
 <tr><td>1</td><td>Musterposition — Leistung oder Produkt</td><td class="num">1</td><td class="num">1.000,00 €</td><td class="num">1.000,00 €</td></tr>
@@ -407,9 +405,10 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
   // aus älteren Läufen kennt die Felder nicht: dann greift der alte Weg.
   const sel = input.asset_selection;
   const altLauf = sel.logo_hell === undefined;
-  theme.logoOnLight = altLauf
-    ? (logoNeedsDarkening(outDir, sel.logo) ? "brightness(0)" : "none")
-    : sel.logo_hell_filter;
+  // Bei einem Altlauf wird die Hell/Dunkel-Lage hier nachgemessen — das braucht
+  // eine Page (lib/logo-tone.js) und passiert deshalb erst nach dem
+  // Browser-Start weiter unten. Bis dahin gilt der neutrale Wert.
+  theme.logoOnLight = altLauf ? "none" : sel.logo_hell_filter;
   theme.logoOnDark = altLauf ? "brightness(0) invert(1)" : sel.logo_dunkel_filter;
   theme.logoDarkPlate = altLauf ? true : Boolean(sel.logo_dunkel_platte);
   const logoHell = dataUri(outDir, altLauf ? sel.logo : sel.logo_hell);
@@ -437,6 +436,14 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
   const renderedFiles = { social: [], cards: [] };
 
   try {
+    // Altlauf: `asset_selection` kennt die Fassungsfelder nicht. Die Lage des
+    // Logos wird pixelbasiert gemessen (nicht aus dem SVG-Quelltext geraten —
+    // daran hing der schwarze Klotz auf jedem Druckstück).
+    if (altLauf) {
+      const ton = await analyseLogoTon(page, logoHell);
+      theme.logoOnLight = ton.dunkeln ? "brightness(0)" : "none";
+    }
+
     // Ein echtes Kundenfoto als Anmutungsreferenz für generierte Motive — damit
     // die Bildwelt zusammenbleibt. Raster (SVG → PNG), sonst lehnt das Modell ab.
     const stilRef = aiImages
