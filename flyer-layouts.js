@@ -97,29 +97,46 @@ function unternehmensprofil(ctx) {
     .slice(0, 3)
     .map(
       (usp, i) =>
-        `<div class="service"><span class="icon">${String(i + 1).padStart(2, "0")}</span><span class="fit" data-fit data-min="8" style="max-height:7cqw">${escapeHtml(usp.title)}</span></div>`
+        `<div class="service"><span class="icon">${String(i + 1).padStart(2, "0")}</span><span class="fit" data-fit data-min="8" style="max-height:6cqw">${escapeHtml(usp.title)}</span></div>`
     )
     .join("");
 
   return shell(
     ctx,
     `${KONTAKT_CSS(ctx)}
-.hero{position:absolute;inset:0 0 52% 0;--photo:url("${hero || ""}");--overlay:linear-gradient(180deg,rgba(8,13,17,.52) 0%,rgba(8,13,17,.18) 34%,rgba(8,13,17,.78) 100%)}
-.panel{position:absolute;inset:48% 0 0;background:${ctx.surface}}
-.safe{gap:3.4cqw}
-.top{color:#fff}
-.main{gap:2.4cqw;max-width:88cqw}
-.headline{font-size:9.1cqw;max-height:26cqw}
-.copy{font-size:2.35cqw;max-width:82cqw;max-height:11cqw;opacity:.88}
-.services{display:grid;gap:2cqw;margin-top:1cqw}
+/* Vertikaler Stapel statt absoluter Prozentteilung.
+ *
+ * Vorher lagen Foto (bis 48 %) und Panel (ab 48 %) absolut übereinander, während
+ * der Text in einer eigenen, über das ganze Blatt gespannten Safe-Area hing —
+ * .main mit margin-top:auto am unteren Rand. Wie hoch der Textblock ausfällt,
+ * entscheidet aber die Headline: bei drei Zeilen wanderte seine Oberkante über
+ * die Bildkante, und die Headline stand halb im Foto, halb im Panel.
+ *
+ * Als Flex-Spalte sind Fotoband und Panel echte Geschwister-Boxen. Der Text liegt
+ * IM Panel und kann die Kante konstruktiv nicht mehr überschreiten — unabhängig
+ * davon, wie lang die Headline eines Kunden ist. */
+.sheet{position:absolute;inset:0;display:flex;flex-direction:column}
+.hero{position:relative;flex:0 0 34%;--photo:url("${hero || ""}");--overlay:linear-gradient(180deg,rgba(8,13,17,.52) 0%,rgba(8,13,17,.18) 46%,rgba(8,13,17,.58) 100%)}
+/* Schlägt .photo>* aus baseCss (position:relative) bewusst nieder. */
+.hero .brand{position:absolute;top:${SCALE.safe}cqw;left:${SCALE.safe}cqw;right:${SCALE.safe}cqw;color:#fff;z-index:2}
+.panel{flex:1 1 auto;min-height:0;background:${ctx.surface};display:flex;flex-direction:column;padding:${SCALE.safe}cqw}
+/* Im Panel wird von OBEN gesetzt — der Kontaktfuß hängt unten, nicht der Text. */
+.main{margin-top:0;gap:2.2cqw;max-width:92cqw}
+.headline{font-size:9.1cqw;max-height:24cqw}
+.copy{font-size:2.35cqw;max-width:84cqw;max-height:8cqw;opacity:.88}
+.services{display:grid;gap:1.8cqw;margin-top:1.4cqw}
 .service{display:flex;align-items:center;gap:2cqw;font-size:2.3cqw;font-weight:800}
-.icon{display:grid;place-items:center;width:6cqw;height:6cqw;border:.16cqw solid ${ctx.signal};color:${ctx.signal};border-radius:50%;font-size:2.1cqw;font-weight:900;flex:0 0 auto}
-.foot{margin-top:3cqw}`,
-    `<div class="photo hero"></div><div class="edge"></div><div class="panel"></div>
-<div class="safe"><div class="top">${brandRow(logoAuf(ctx, "dunkel"))}</div>
+.icon{display:grid;place-items:center;width:5.4cqw;height:5.4cqw;border:.16cqw solid ${ctx.signal};color:${ctx.signal};border-radius:50%;font-size:2cqw;font-weight:900;flex:0 0 auto}
+.foot{margin-top:auto;padding-top:3cqw}
+.qr{width:15cqw;height:15cqw}`,
+    `<div class="sheet">
+<div class="photo hero"><div class="brand">${brandRow(logoAuf(ctx, "dunkel"))}</div></div>
+<div class="panel">
 <div class="main"><div class="bar"></div><h1 class="headline fit" data-fit data-min="14">${escapeHtml(flyer.headline)}</h1><p class="copy fit" data-fit data-min="8">${escapeHtml(flyer.subline)}</p>
 <div class="services">${services}</div></div>
-<div class="foot">${kontaktFuss(ctx)}</div></div>`
+<div class="foot">${kontaktFuss(ctx)}</div>
+</div></div>
+<div class="edge"></div>`
   );
 }
 
