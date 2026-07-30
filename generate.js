@@ -27,9 +27,10 @@ import { createValidator, assertValid } from "./lib/validate.js";
 import { readJson, writeJson, asArray } from "./lib/io.js";
 import { firstSentence, slugify } from "./lib/text.js";
 import { nextMonday, addDays, isoDate } from "./lib/dates.js";
-import { assignLayouts, expectedLayoutCount, imagePool } from "./lib/layout.js";
+import { assignLayouts, expectedLayoutCount, imagePool, layoutMeta } from "./lib/layout.js";
 import { assignTemplates } from "./lib/social-image-templates.js";
 import { LOGO_GRUENDE_BELASTBAR } from "./lib/logo.js";
+import { hasOpenRouterKey } from "./lib/openrouter-image.js";
 import { seitenKategorien } from "./lib/pages.js";
 import { auditSite } from "./lib/seo-audit.js";
 import { deriveMarketingInput } from "./derive.js";
@@ -38,6 +39,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const packageSchemaFile = path.join(here, "schemas", "marketing-package.schema.json");
 
 const MAX_BUSINESS_CARDS = 3;
+
+/**
+ * Wie viele Foto-Slots höchstens per KI-Motiv gefüllt werden dürfen.
+ *
+ * Zwei, nicht sechs: ein Kit, dessen Fotowelt mehrheitlich generiert ist, zeigt
+ * nicht mehr die Firma, sondern eine Behauptung über sie. Der Crawl-Pool bleibt
+ * die Hauptquelle; die KI schließt Lücken.
+ */
+const MAX_KI_MOTIVE = 2;
 /** Rollen-Ranking für die Visitenkarten-Auswahl: Index = Rang, kein Treffer = ganz hinten. */
 const ROLE_RANK = [
   /geschäftsführ|geschaeftsfuehr|vorstand|inhaber|gründer|gruender|founder|chief\s+\w+\s+officer|\bc[eofist]o\b|präsident|praesident|president/i,
@@ -912,7 +922,7 @@ function buildQa(input, profile, parts, layoutStats, audit, { offline = false } 
   );
 
   const archetypen = new Set(posts.map((p) => p.visual.layout));
-  const erwartet = expectedLayoutCount(layoutStats.poolSize, posts.length);
+  const erwartet = expectedLayoutCount(layoutStats.poolSize, posts.length, layoutStats.kiMotive ?? 0);
   check(
     "Archetypen-Vielfalt zur Bildlage passend",
     archetypen.size >= erwartet,
@@ -1124,14 +1134,22 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
 
   // Layout, Colorway und Bildverteilung deterministisch — in beiden Modi über
   // denselben Weg, damit --offline das echte Designsystem testet.
-  const layoutStats = assignLayouts(parts.social_posts, profile, outDir, input.company.name, bildKatalog);
-  // Bild-Vorlagen (KI-Pfad) nach der Bildzuordnung — Foto-Vorlagen nur, wo ein
-  // Bild sitzt. layout/colorway bleiben als HTML-Fallback erhalten.
-  assignTemplates(parts.social_posts, input.company.name);
+  // Foto-Slots über den Bildpool hinaus gibt es nur, wenn beim Rendern auch
+  // wirklich ein Motiv erzeugt werden kann. Ohne Key (oder offline) bleibt es
+  // bei der alten Rechnung: so viele Fotomotive wie Bilder.
+  const kiSlots = !offline && hasOpenRouterKey() ? MAX_KI_MOTIVE : 0;
+  const layoutStats = assignLayouts(parts.social_posts, profile, outDir, input.company.name, bildKatalog, { kiSlots });
+  // Motiv-Vorlagen nach der Bildzuordnung — Foto-Vorlagen für jeden Foto-Archetyp,
+  // auch wenn dessen Motiv erst beim Rendern entsteht.
+  assignTemplates(parts.social_posts, input.company.name, (post) =>
+    Boolean(layoutMeta(post.visual?.layout)?.needsImage)
+  );
   console.log(
     `  ✓ Layouts vergeben: ${new Set(parts.social_posts.map((p) => p.visual.layout)).size} Archetypen, ` +
     `${new Set(parts.social_posts.map((p) => p.visual.template)).size} Vorlagen, ` +
-    `${layoutStats.imageSlots} mit Bild (${layoutStats.rotated} automatisch verteilt), Pool: ${layoutStats.poolSize}`
+    `${layoutStats.imageSlots} mit Bild aus dem Pool` +
+    (layoutStats.kiMotive ? `, ${layoutStats.kiMotive} Motiv(e) per KI beim Rendern` : "") +
+    ` (${layoutStats.rotated} automatisch verteilt), Pool: ${layoutStats.poolSize}`
   );
 
   const result = {

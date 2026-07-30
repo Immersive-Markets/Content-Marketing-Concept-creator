@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import archiver from "archiver";
-import { writeText, emptyDir, ensureDir } from "./lib/io.js";
+import { writeText, emptyDir, ensureDir, asArray } from "./lib/io.js";
 import { readLeadWindow } from "./lib/lead-window.js";
 import { escapeHtml } from "./lib/text.js";
 import { channelCards, pillarCards, planRows, seoRows, seoRecs } from "./lib/content-sections.js";
@@ -81,7 +81,9 @@ export function buildLandingHtml({ pkg, input, imBrand, files, leadWindow = null
     ? downloadCard(url, files.print.briefbogen.pdf, "Briefbogen", "A4 · PDF", files.print.briefbogen.preview) +
       downloadCard(url, files.print.rechnung.pdf, "Rechnungsvorlage", "A4 · Muster · PDF", files.print.rechnung.preview)
     : "";
-  const flyerCard = files.flyer ? downloadCard(url, files.flyer.pdf, "Flyer", "A4 · druckfähig · PDF", files.flyer.preview) : "";
+  const flyerCard = asArray(files.flyer)
+    .map((f) => downloadCard(url, f.pdf, `Flyer · ${f.titel}`, "A5 · druckfähig · PDF", f.preview))
+    .join("");
   const deckPdfCard = files.deck ? downloadCard(url, files.deck.pdf, "Marketingkonzept", `${files.deck.slides} Folien · PDF`) : "";
 
   const zipBtn = files.zip
@@ -381,7 +383,7 @@ async function buildAssetsZip(landingDir, files, slug) {
     if (fs.existsSync(abs)) archive.file(abs, { name });
   };
   if (files.deck?.pdf) add(files.deck.pdf, "Dokumente/Marketingkonzept.pdf");
-  if (files.flyer?.pdf) add(files.flyer.pdf, "Dokumente/Flyer.pdf");
+  for (const f of asArray(files.flyer)) add(f.pdf, `Dokumente/Flyer-${f.titel}.pdf`);
   if (files.print) {
     add(files.print.briefbogen.pdf, "Dokumente/Briefbogen.pdf");
     add(files.print.rechnung.pdf, "Dokumente/Rechnungsvorlage.pdf");
@@ -423,11 +425,17 @@ export async function writeLanding(outDir, { pkg, input, imBrand, logoFile, logo
     return `downloads/${targetName}`;
   };
 
-  if (renderedFiles.flyer) {
-    files.flyer = {
-      pdf: copyDownload(renderedFiles.flyer.pdf, "flyer-a4.pdf"),
-      preview: copyDownload(renderedFiles.flyer.preview, "flyer-preview.png"),
+  // Seit dem A5-Set ist der Flyer eine Liste: je Variante ein eigener Bogen.
+  // Ältere Manifeste tragen hier noch ein Einzelobjekt — das wird mitgeführt,
+  // damit ein Re-Deploy eines alten Laufs nicht auf die Nase fällt.
+  for (const [i, eintrag] of asArray(renderedFiles.flyer).entries()) {
+    const flyer = {
+      id: eintrag.id ?? `flyer-${i + 1}`,
+      titel: eintrag.titel ?? "Flyer",
+      pdf: copyDownload(eintrag.pdf, `flyer-${eintrag.id ?? i + 1}.pdf`),
+      preview: copyDownload(eintrag.preview, `flyer-${eintrag.id ?? i + 1}.png`),
     };
+    (files.flyer ??= []).push(flyer);
   }
   if (renderedFiles.print) {
     files.print = {

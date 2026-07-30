@@ -3,38 +3,46 @@
  *
  * Bewusst neben render.js, das mit Visitenkarten und Report schon genug trägt.
  * Welcher Archetyp ein Post bekommt, entscheidet lib/layout.js; welche Farben
- * dahinter liegen, löst render.js pro Colorway auf. Hier wird nur gezeichnet.
+ * dahinter liegen, löst lib/art-direction.js pro Colorway auf. Hier wird nur
+ * gezeichnet.
  *
  * Unterschieden wird zuerst über die Silhouette (Textlage, Bildbehandlung,
  * Logoposition) — nicht über Farbe. Auf Thumbnail-Größe registriert nur die
  * Silhouette, deshalb ist der Colorway nur der zweite Unterscheider.
  *
+ * Alle Maße in `cqw` statt `px`: dieselbe Zeichnung trägt damit im 1080er-Quadrat
+ * und in der Deck-Vorschau identische Proportionen, und die Skala steht an einer
+ * Stelle (lib/art-direction.js) statt in sieben.
+ *
+ * Die Fläche wird GEFÜLLT, nicht dekoriert: jedes Layout verteilt seinen Inhalt
+ * über eine Safe-Area-Spalte in drei Bänder (Marke oben, Aussage in der Mitte,
+ * Handlung unten). Die frühere Fassung setzte den Text mittig und ließ oben und
+ * unten je ein Drittel leer — das war der Hauptgrund, warum die Motive dünn wirkten.
+ *
  * Jeder Renderer bekommt einen ctx:
- *   { post, company, theme, logo, hero, surface, ink, accent, ctaInk,
- *     logoFilter, logoPlatte }
+ *   { post, company, claim, theme, logo, hero,
+ *     surface, ink, signal, signalInk, signalFlaechig, line,
+ *     logoFilter, logoPlatte, paper, steel, flaeche }
  * `logo` ist bereits die zur Flächenlage passende Fassung (render.js wählt sie
  * aus asset_selection.logo_hell/logo_dunkel).
  *
  * Kein interner Tag (früher pillar_id als Eyebrow): die freigewordene Fläche
- * trägt jetzt echten Inhalt — Sub-Headline und einen CTA-Chip.
+ * trägt jetzt echten Inhalt — Sub-Headline, Claim und einen CTA-Chip.
  */
 
 import { LAYOUTS } from "./lib/layout.js";
 import { escapeHtml } from "./lib/text.js";
+import { baseCss, FIT_SCRIPT, SCALE, logoAuf } from "./lib/art-direction.js";
 
-/** Grobe Schriftgrad-Anpassung an die Textlänge — kein In-Page-JS nötig. */
-const fit = (text, base) => {
-  const n = String(text ?? "").length;
-  return Math.round(n <= 24 ? base : n <= 40 ? base * 0.78 : n <= 60 ? base * 0.62 : base * 0.5);
-};
-
-function shell(theme, css, body) {
+function shell(ctx, css, body) {
+  const { theme } = ctx;
   return `<!doctype html>
 <html><head><meta charset="utf-8">${theme.fontLinks}<style>
 *{box-sizing:border-box}html,body{margin:0;width:1080px;height:1080px;overflow:hidden;font-family:${theme.bodyFont}}
-.canvas{position:relative;width:1080px;height:1080px;overflow:hidden}
+.canvas{width:1080px;height:1080px;background:${ctx.surface};color:${ctx.ink}}
+${baseCss(ctx, theme)}
 ${css}
-</style></head><body><div class="canvas">${body}</div></body></html>`;
+</style></head><body><div class="canvas">${body}</div>${FIT_SCRIPT}</body></html>`;
 }
 
 /**
@@ -46,16 +54,16 @@ ${css}
  * Rastergrafiken mit deckendem Hintergrund (das „leere Kästchen"-Artefakt).
  * In allen anderen Fällen liegt das Logo frei auf der Fläche.
  */
-function logoMark(ctx, { w = 150, h = 84, align = "left center" } = {}) {
+function logoMark(ctx, { w = 14, h = 7.8, align = "left center" } = {}) {
   const { logo, company, ink, logoFilter = "none", logoPlatte = false } = ctx;
   if (logo) {
-    const img = `<img src="${logo}" alt="${escapeHtml(company)}" style="width:${w}px;height:${h}px;object-fit:contain;object-position:${align};display:block;filter:${logoFilter}">`;
+    const img = `<img src="${logo}" alt="${escapeHtml(company)}" style="width:${w}cqw;height:${h}cqw;object-fit:contain;object-position:${align};display:block;filter:${logoFilter}">`;
     if (logoPlatte) {
-      return `<span style="display:inline-flex;background:#fff;border-radius:14px;padding:16px 20px;box-shadow:0 8px 24px #00000030">${img}</span>`;
+      return `<span style="display:inline-flex;background:#fff;border-radius:1.3cqw;padding:1.5cqw 1.9cqw">${img}</span>`;
     }
     return img;
   }
-  return `<div style="color:${ink};font-weight:800;font-size:26px;letter-spacing:.04em;white-space:nowrap">${escapeHtml(company)}</div>`;
+  return `<div style="color:${ink};font-weight:900;font-size:2.4cqw;letter-spacing:-.01em;white-space:nowrap">${escapeHtml(company)}</div>`;
 }
 
 /** "EPS Electronic Products" → "EP" (nur für logo-monogram ohne Logo). */
@@ -64,190 +72,237 @@ function initials(company) {
   return words.slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "•";
 }
 
-/** Letztes Wort der Headline in Akzentfarbe — jedes Wort einzeln escapen. */
-function headlineAccentLastWord(text, accent) {
+/** Letztes Wort der Headline in Signalfarbe — jedes Wort einzeln escapen. */
+function headlineSignalLastWord(text, signal) {
   const words = String(text ?? "").trim().split(/\s+/).filter(Boolean);
   if (!words.length) return "";
   const last = words.pop();
   const head = words.map(escapeHtml).join(" ");
-  return `${head}${head ? " " : ""}<span style="color:${accent}">${escapeHtml(last)}</span>`;
+  return `${head}${head ? " " : ""}<span style="color:${signal}">${escapeHtml(last)}</span>`;
 }
 
 const headline = (post) => escapeHtml(post.visual.headline);
 const subline = (post) => escapeHtml(post.visual.subline);
 
 /**
- * CTA-Chip: echter Inhalt statt internem Tag. Gefüllte Pille im Akzent mit
- * kontrastsicherer Textfarbe (ctaInk kommt aus render.js). Fehlt der CTA, nichts.
+ * Ab hier ist ein Claim kein Kicker mehr, sondern ein Absatz.
+ *
+ * Die Rolle oben rechts trägt „Seit 1987" oder „Industriepartner seit 1987".
+ * Ein Satz wie „Mehr als 50 Jahre Erfahrung in der Verarbeitung technischer
+ * Kunststoffe" bricht dort auf drei Zeilen und steht auf allen zwölf Motiven
+ * gleich — dann lieber weglassen. Gekürzt wird NICHT: ein Claim ist ein
+ * Markenbestandteil, an dem wir nichts zurechtschneiden.
  */
-function ctaChip(ctx, { size = 24 } = {}) {
+const CLAIM_MAX = 48;
+
+/**
+ * Markenzeile: Logo links, Claim rechts. Der Claim ist belegter Profilinhalt
+ * (firma.claim_slogan) — fehlt er, bleibt die Zeile einspaltig, statt dass hier
+ * etwas erfunden wird.
+ */
+function brandRow(ctx, opts = {}) {
+  const roh = String(ctx.claim ?? "").trim();
+  const claim = roh.length <= CLAIM_MAX ? roh : "";
+  // display:block ist hier kein Kosmetikflag: auf einem Inline-Element wird
+  // max-width ignoriert, und der Claim lief quer über das Foto bis aus der
+  // Safe Area heraus.
+  const rechts = claim
+    ? `<span class="kicker fit" data-fit data-min="11" style="display:block;color:${ctx.ink};opacity:.82;max-width:38cqw;max-height:4.4cqw;text-align:right">${escapeHtml(claim)}</span>`
+    : "";
+  return `<div class="brand-row">${logoMark(ctx, opts)}${rechts}</div>`;
+}
+
+/**
+ * CTA-Chip: echter Inhalt statt internem Tag. Gefüllte Pille im Signal mit
+ * kontrastsicherer Textfarbe. Fehlt der CTA, nichts.
+ */
+function ctaChip(ctx) {
   const cta = ctx.post.cta;
   if (!cta) return "";
-  return `<span style="display:inline-flex;align-items:center;gap:12px;background:${ctx.accent};color:${ctx.ctaInk};font-size:${size}px;font-weight:800;letter-spacing:.01em;padding:15px 26px;border-radius:999px;line-height:1">${escapeHtml(cta)}<span style="font-weight:900">→</span></span>`;
+  return `<span class="pill fit" data-fit data-min="13" style="max-height:5.4cqw">${escapeHtml(cta)}<span style="font-weight:900">→</span></span>`;
 }
 
 /** Outline-CTA für Layouts, in denen ein gefüllter Chip zu laut wäre. */
-function ctaOutline(ctx, { size = 23 } = {}) {
+function ctaOutline(ctx) {
   const cta = ctx.post.cta;
   if (!cta) return "";
-  return `<span style="display:inline-flex;align-items:center;gap:12px;border:2px solid ${ctx.ink};color:${ctx.ink};font-size:${size}px;font-weight:700;padding:13px 24px;border-radius:999px;line-height:1">${escapeHtml(cta)}<span style="opacity:.65">→</span></span>`;
+  return `<span class="pill fit" data-fit data-min="13" style="background:transparent;color:${ctx.ink};border:.28cqw solid ${ctx.ink};max-height:5.4cqw">${escapeHtml(cta)}<span style="opacity:.65">→</span></span>`;
 }
 
+/**
+ * Die Drei-Band-Spalte, die alle Layouts teilen.
+ *
+ * `.main` hängt am unteren Rand (`margin-top:auto`), nicht in der Mitte. Mit nur
+ * Headline und Subline schwebt ein mittig zentrierter Block sonst im Nichts und
+ * lässt oben wie unten ein leeres Drittel — genau der Eindruck, der die alten
+ * Motive dünn wirken ließ. Unten verankert liest sich derselbe Text als
+ * gesetzter Anschnitt und die Leerfläche oben als Absicht.
+ */
+const BANDS = `
+.brand-row{width:100%;display:flex;align-items:center;justify-content:space-between;gap:3cqw}
+.main{margin-top:auto;display:grid;gap:${SCALE.gap}cqw}
+.foot{margin-top:3cqw;display:flex;align-items:flex-end;justify-content:space-between;gap:3cqw}`;
+
 // ── 1. photo-full ────────────────────────────────────────────────────────
-// Foto in voller Sättigung, Scrim NUR hinter dem Text. Logo oben links.
+// Foto in voller Sättigung, Scrim NUR hinter dem Text. Signalkante links.
 function photoFull(ctx) {
-  const { post, theme, hero, surface, ink } = ctx;
-  const size = fit(post.visual.headline, 80);
+  const { post, hero, signal } = ctx;
   return shell(
-    theme,
-    `.bg{position:absolute;inset:0;background:url('${hero}') center/cover no-repeat}
-.scrim{position:absolute;inset:0;background:linear-gradient(180deg,transparent 38%,${surface}cc 66%,${surface} 100%)}
-.top{position:absolute;top:64px;left:64px;z-index:2}
-.bottom{position:absolute;left:72px;right:72px;bottom:72px;z-index:2;color:${ink}}
-.bar{width:64px;height:6px;background:${ctx.accent};border-radius:3px;margin-bottom:24px}
-h1{font-family:${theme.headingFont};font-size:${size}px;line-height:1.02;font-weight:600;letter-spacing:-.03em;margin:0 0 20px;max-width:900px}
-p{font-size:29px;line-height:1.32;margin:0 0 30px;max-width:820px;opacity:.94}`,
-    `<div class="bg"></div><div class="scrim"></div>
-<div class="top">${logoMark(ctx, { w: 150, h: 88 })}</div>
-<div class="bottom"><div class="bar"></div><h1>${headline(post)}</h1><p>${subline(post)}</p>${ctaChip(ctx)}</div>`
+    ctx,
+    `${BANDS}
+.hero{position:absolute;inset:0;--photo:url("${hero}");--overlay:linear-gradient(180deg,rgba(7,12,16,.42) 0%,rgba(7,12,16,.16) 34%,rgba(7,12,16,.86) 78%,rgba(7,12,16,.94) 100%)}
+.safe{color:#fff}
+.headline{font-size:${SCALE.headlineXl}cqw;max-height:31cqw}
+.copy{font-size:2.35cqw;max-width:64cqw;max-height:8cqw;color:#e8edf1}
+.foot{align-items:center}`,
+    `<div class="photo hero"></div><div class="edge"></div>
+<div class="safe">${brandRow(logoAuf(ctx, "dunkel"))}
+<div class="main"><div class="bar"></div><h1 class="headline fit" data-fit data-min="30">${headline(post)}</h1><p class="copy fit" data-fit data-min="15">${subline(post)}</p></div>
+<div class="foot">${ctaChip({ ...ctx, signal })}</div></div>`
   );
 }
 
 // ── 2. photo-split ───────────────────────────────────────────────────────
-// Harter 55/45-Schnitt, kein Overlay aufs Foto, Akzentnaht. Logo unten rechts.
+// Harter 52/48-Schnitt, kein Overlay aufs Foto, Signalnaht. Logo unten rechts.
 function photoSplit(ctx) {
-  const { post, theme, hero, surface, ink, accent } = ctx;
-  const size = fit(post.visual.headline, 66);
+  const { post, hero, surface, ink, signal } = ctx;
   return shell(
-    theme,
-    `.photo{position:absolute;top:0;left:0;right:0;height:560px;background:url('${hero}') center/cover no-repeat}
-.seam{position:absolute;top:560px;left:0;right:0;height:10px;background:${accent}}
-.panel{position:absolute;top:570px;left:0;right:0;bottom:0;background:${surface};color:${ink};padding:54px 72px 72px}
-.bar{width:56px;height:6px;background:${accent};border-radius:3px;margin-bottom:22px}
-h1{font-family:${theme.headingFont};font-size:${size}px;line-height:1.05;font-weight:600;letter-spacing:-.02em;margin:0 0 16px;max-width:840px}
-p{font-size:27px;line-height:1.32;margin:0 0 28px;max-width:760px;opacity:.9}
-.foot{position:absolute;left:72px;right:72px;bottom:56px;display:flex;align-items:center;justify-content:space-between;gap:24px}`,
-    `<div class="photo"></div><div class="seam"></div>
-<div class="panel"><div class="bar"></div><h1>${headline(post)}</h1><p>${subline(post)}</p></div>
-<div class="foot">${ctaChip(ctx)}${logoMark(ctx, { w: 130, h: 60, align: "right center" })}</div>`
+    ctx,
+    `${BANDS}
+.photo-band{position:absolute;top:0;left:0;right:0;height:52cqw;--photo:url("${hero}");--overlay:linear-gradient(180deg,rgba(7,12,16,.62) 0%,rgba(7,12,16,.22) 26%,transparent 52%)}
+.seam{position:absolute;top:52cqw;left:0;right:0;height:1cqw;background:${signal};z-index:5}
+.panel{position:absolute;top:53cqw;left:0;right:0;bottom:0;background:${surface};color:${ink}}
+.safe{inset:auto ${SCALE.safe}cqw ${SCALE.safe}cqw;top:${53 + SCALE.safe}cqw;display:flex;flex-direction:column}
+.top-brand{position:absolute;top:${SCALE.safe}cqw;left:${SCALE.safe}cqw;right:${SCALE.safe}cqw;z-index:6;display:flex;align-items:center;justify-content:space-between;gap:3cqw}
+.headline{font-size:6.6cqw;max-height:21cqw}
+.copy{max-width:74cqw;max-height:9cqw;opacity:.9}
+.main{display:grid;gap:${SCALE.gap}cqw;margin-top:auto}
+.foot{align-items:center}`,
+    `<div class="photo photo-band"></div><div class="seam"></div><div class="panel"></div>
+<div class="top-brand">${brandRow(logoAuf(ctx, "dunkel"), { w: 13, h: 6.4 })}</div>
+<div class="safe"><div class="main"><div class="bar"></div><h1 class="headline fit" data-fit data-min="26">${headline(post)}</h1><p class="copy fit" data-fit data-min="15">${subline(post)}</p></div>
+<div class="foot">${ctaChip(ctx)}</div></div>`
   );
 }
 
 // ── 3. photo-frame ───────────────────────────────────────────────────────
 // Anzeigen-Anmutung: gerundete Foto-Karte in Duotone, Headline darunter.
 function photoFrame(ctx) {
-  const { post, theme, hero, surface, ink, accent } = ctx;
-  const size = fit(post.visual.headline, 62);
+  const { post, hero, surface, signal } = ctx;
   return shell(
-    theme,
-    `.canvas{background:${surface};color:${ink}}
-.frame{position:absolute;top:64px;left:64px;width:952px;height:520px;border-radius:26px;overflow:hidden;box-shadow:0 26px 64px #0000002e}
-.frame .img{position:absolute;inset:0;background:url('${hero}') center/cover no-repeat;filter:grayscale(1) contrast(1.08)}
-.frame .tint{position:absolute;inset:0;background:${accent};mix-blend-mode:multiply;opacity:.82}
-.frame .lift{position:absolute;inset:0;background:${surface};mix-blend-mode:screen;opacity:.18}
-.body{position:absolute;left:72px;right:72px;top:636px}
-.bar{width:64px;height:6px;background:${accent};border-radius:3px;margin-bottom:24px}
-h1{font-family:${theme.headingFont};font-size:${size}px;line-height:1.06;font-weight:600;letter-spacing:-.02em;margin:0 0 16px;max-width:900px}
-p{font-size:26px;line-height:1.32;margin:0;max-width:820px;opacity:.85}
-.foot{position:absolute;left:72px;right:72px;bottom:60px;display:flex;align-items:center;justify-content:space-between;gap:24px}`,
+    ctx,
+    `${BANDS}
+.frame{position:absolute;top:16cqw;left:${SCALE.safe}cqw;right:${SCALE.safe}cqw;height:44cqw;border-radius:${SCALE.radius}cqw;overflow:hidden}
+.frame .img{position:absolute;inset:0;background:url("${hero}") center/cover no-repeat;filter:grayscale(1) contrast(1.06)}
+.frame .tint{position:absolute;inset:0;background:${signal};mix-blend-mode:multiply;opacity:.8}
+.frame .lift{position:absolute;inset:0;background:${surface};mix-blend-mode:screen;opacity:.16}
+.safe{display:flex;flex-direction:column}
+.main{margin-top:48cqw;margin-bottom:0}
+.headline{font-size:6.2cqw;max-height:20cqw}
+.copy{max-width:72cqw;max-height:9cqw;opacity:.86}
+.foot{margin-top:auto}`,
     `<div class="frame"><div class="img"></div><div class="tint"></div><div class="lift"></div></div>
-<div class="body"><div class="bar"></div><h1>${headline(post)}</h1><p>${subline(post)}</p></div>
-<div class="foot">${ctaChip(ctx)}${logoMark(ctx, { w: 132, h: 62 })}</div>`
+<div class="safe">${brandRow(ctx, { w: 13, h: 6.4 })}
+<div class="main"><div class="bar"></div><h1 class="headline fit" data-fit data-min="26">${headline(post)}</h1><p class="copy fit" data-fit data-min="15">${subline(post)}</p></div>
+<div class="foot">${ctaChip(ctx)}</div></div>`
   );
 }
 
 // ── 4. type-hero ─────────────────────────────────────────────────────────
-// Reine Typografie, Headline riesig oben, letztes Wort im Akzent.
+// Reine Typografie, Headline riesig, letztes Wort im Signal.
 function typeHero(ctx) {
-  const { post, theme, surface, ink, accent } = ctx;
-  const size = fit(post.visual.headline, 128);
+  const { post, signal } = ctx;
   return shell(
-    theme,
-    // Flex-Verteilung statt fester Positionen: eine einzeilige Headline würde
-    // sonst ein Loch in der Bildmitte hinterlassen.
-    `.canvas{background:${surface};color:${ink};padding:72px;display:flex;flex-direction:column}
-.head{display:flex;align-items:flex-start;justify-content:space-between;gap:24px}
-.bar{width:72px;height:8px;background:${accent};border-radius:4px;margin-top:12px}
-.mid{flex:1;display:flex;align-items:center}
-h1{font-family:${theme.headingFont};font-size:${size}px;line-height:.95;font-weight:600;letter-spacing:-.04em;margin:0}
-.rule{width:40%;height:2px;background:${ink};opacity:.3;margin-bottom:24px}
-p{font-size:31px;line-height:1.3;margin:0 0 30px;max-width:820px;opacity:.92}`,
-    `<div class="head"><div class="bar"></div>${logoMark(ctx, { w: 140, h: 78, align: "right center" })}</div>
-<div class="mid"><h1>${headlineAccentLastWord(post.visual.headline, accent)}</h1></div>
-<div class="foot"><div class="rule"></div><p>${subline(post)}</p>${ctaOutline(ctx)}</div>`
+    ctx,
+    `${BANDS}
+.headline{font-size:12.6cqw;line-height:.92;letter-spacing:-.055em;max-height:52cqw}
+.copy{font-size:2.6cqw;max-width:70cqw;max-height:9cqw;opacity:.92}
+.main{gap:3cqw}
+.rule{height:.18cqw;background:currentColor;opacity:.3;margin-bottom:1cqw}`,
+    `<div class="safe">${brandRow(ctx)}
+<div class="main"><h1 class="headline fit" data-fit data-min="34">${headlineSignalLastWord(post.visual.headline, signal)}</h1></div>
+<div class="foot" style="flex-direction:column;align-items:stretch;gap:2.4cqw"><div class="rule"></div><p class="copy fit" data-fit data-min="16">${subline(post)}</p>${ctaOutline(ctx)}</div></div>`
   );
 }
 
 // ── 5. statement-quote ───────────────────────────────────────────────────
 // Das einzige zentrierte Layout — im Raster sofort unterscheidbar.
 function statementQuote(ctx) {
-  const { post, theme, surface, ink, accent } = ctx;
-  const size = fit(post.visual.headline, 70);
+  const { post, signal } = ctx;
   return shell(
-    theme,
-    // Anführungszeichen im Fluss statt absolut: als freischwebendes Element am
-    // Rand liest es sich nicht als Zitatzeichen, sondern als Bildfehler.
-    `.canvas{background:${surface};color:${ink};display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:96px}
-.quote{font-family:${theme.headingFont};font-size:180px;line-height:.62;font-weight:700;color:${accent};opacity:.36;margin-bottom:16px}
-h1{font-family:${theme.headingFont};font-size:${size}px;line-height:1.14;font-weight:600;letter-spacing:-.02em;margin:0 0 26px;max-width:860px}
-p{font-size:27px;line-height:1.35;margin:0 0 34px;max-width:680px;opacity:.85}
-.brand{position:absolute;left:0;right:0;bottom:64px;display:flex;justify-content:center}`,
-    `<div class="quote">&ldquo;</div>
-<h1>${headline(post)}</h1><p>${subline(post)}</p>${ctaChip(ctx)}
-<div class="brand">${logoMark(ctx, { w: 128, h: 58, align: "center" })}</div>`
+    ctx,
+    `${BANDS}
+.safe{align-items:center;text-align:center}
+.quote{font-family:${ctx.theme.headingFont};font-size:20cqw;line-height:.58;font-weight:900;color:${signal};margin-bottom:1cqw}
+/* Als einziges zentriertes Layout behält es die Mitte — hier ist die Symmetrie
+   die Silhouette, nicht ein Nebeneffekt kurzer Texte. */
+.main{margin-bottom:auto;justify-items:center;gap:2.6cqw}
+.headline{font-size:7.2cqw;line-height:1.06;max-height:30cqw;max-width:82cqw}
+.copy{max-width:62cqw;max-height:8cqw;opacity:.85}
+.foot{margin-top:0;justify-content:center}`,
+    `<div class="safe">
+<div class="main"><div class="quote">&ldquo;</div><h1 class="headline fit" data-fit data-min="28">${headline(post)}</h1><p class="copy fit" data-fit data-min="15">${subline(post)}</p>${ctaChip(ctx)}</div>
+<div class="foot">${logoMark(ctx, { w: 13, h: 6.4, align: "center" })}</div></div>`
   );
 }
 
 // ── 6. accent-geometric ──────────────────────────────────────────────────
 // Reine CSS-Geometrie, das einzige rechtsbündige Layout.
 function accentGeometric(ctx) {
-  const { post, theme, surface, ink, accent, accentFlaechig = true } = ctx;
-  const size = fit(post.visual.headline, 74);
-  // Flächendeckel: die Scheibe ist das größte Akzentelement im ganzen System
-  // (~45 % der Fläche). Verträgt der Akzent keine großen Flächen — Neon-CTA-Töne
+  const { post, signal, signalFlaechig, ink } = ctx;
+  // Flächendeckel: die Scheibe ist das größte Signalelement im ganzen System
+  // (~45 % der Fläche). Verträgt das Signal keine großen Flächen — Neon-CTA-Töne
   // etwa —, schrumpft sie auf ein Akzentelement statt eines Farbfelds.
-  const d = accentFlaechig ? 760 : 380;
-  const off = accentFlaechig ? { top: -250, right: -210 } : { top: -120, right: -110 };
+  const d = signalFlaechig ? 70 : 35;
+  const off = signalFlaechig ? { top: -23, right: -19 } : { top: -11, right: -10 };
   return shell(
-    theme,
-    `.canvas{background:${surface};color:${ink}}
-.disc{position:absolute;width:${d}px;height:${d}px;border-radius:50%;background:${accent};top:${off.top}px;right:${off.right}px;opacity:.9}
-.ring{position:absolute;width:420px;height:420px;border-radius:50%;border:2px solid ${ink}33;left:-140px;bottom:-120px}
-.top{position:absolute;top:64px;left:64px;z-index:2}
-.body{position:absolute;left:72px;right:72px;bottom:72px;z-index:2;text-align:right;display:flex;flex-direction:column;align-items:flex-end}
-h1{font-family:${theme.headingFont};font-size:${size}px;line-height:1.05;font-weight:600;letter-spacing:-.03em;margin:0 0 18px;max-width:860px}
-p{font-size:28px;line-height:1.32;margin:0 0 28px;max-width:660px;opacity:.9}`,
+    ctx,
+    `${BANDS}
+.disc{position:absolute;width:${d}cqw;height:${d}cqw;border-radius:50%;background:${signal};top:${off.top}cqw;right:${off.right}cqw;opacity:.92}
+.ring{position:absolute;width:39cqw;height:39cqw;border-radius:50%;border:.2cqw solid ${ink}33;left:-13cqw;bottom:-11cqw}
+.safe{align-items:flex-end;text-align:right}
+.main{justify-items:end;gap:2.4cqw}
+.headline{font-size:8.2cqw;max-height:32cqw;max-width:78cqw}
+.copy{max-width:60cqw;max-height:9cqw;opacity:.9}
+.foot{justify-content:flex-end}
+.brand-row{width:100%}`,
     `<div class="disc"></div><div class="ring"></div>
-<div class="top">${logoMark(ctx, { w: 140, h: 78 })}</div>
-<div class="body"><h1>${headline(post)}</h1><p>${subline(post)}</p>${ctaChip(ctx)}</div>`
+<div class="safe">${brandRow(ctx)}
+<div class="main"><h1 class="headline fit" data-fit data-min="28">${headline(post)}</h1><p class="copy fit" data-fit data-min="15">${subline(post)}</p></div>
+<div class="foot">${ctaChip(ctx)}</div></div>`
   );
 }
 
 // ── 7. logo-monogram ─────────────────────────────────────────────────────
 // Logo (oder Initialen) als übergroßes Grafikelement, das aus dem Bild läuft.
 function logoMonogram(ctx) {
-  const { post, theme, logo, company, surface, ink, accent } = ctx;
-  const size = fit(post.visual.headline, 76);
+  const { post, logo, company, ink } = ctx;
   // Die Riesen-Marke ist ein DEKORATIVES Element bei 10 % Deckkraft — hier ist
   // die Monochrom-Reduktion gewollt (und unabhängig von der Logo-Fassung, die
   // logoMark() unten im Fuß korrekt und unverfälscht setzt).
   const markFilter = String(ink).toLowerCase() === "#ffffff" ? "brightness(0) invert(1)" : "brightness(0)";
-  const mark = logo
+  // theme.logoDarkPlate meldet genau den Fall, der hier schadet: ein Rasterlogo
+  // mit deckendem Hintergrund und ohne helle Gegenfassung. Invertiert wird daraus
+  // kein Monogramm, sondern ein grauer Kasten quer über die Fläche. Dann tragen
+  // die Initialen die Rolle — sie sind ohnehin der vorgesehene Ersatz.
+  const rasterKasten = Boolean(ctx.theme?.logoDarkPlate);
+  const mark = logo && !rasterKasten
     ? `<img class="mark" src="${logo}" alt="" style="filter:${markFilter}">`
     : `<div class="mark mono">${escapeHtml(initials(company))}</div>`;
   return shell(
-    theme,
-    `.canvas{background:${surface};color:${ink}}
-.mark{position:absolute;right:-140px;bottom:-160px;width:900px;opacity:.10;pointer-events:none}
-.mono{font-family:${theme.headingFont};font-size:660px;line-height:.8;font-weight:800;letter-spacing:-.06em;width:auto;right:-60px;bottom:-190px}
-.body{position:absolute;left:72px;right:300px;top:50%;transform:translateY(-50%);z-index:2}
-h1{font-family:${theme.headingFont};font-size:${size}px;line-height:1.04;font-weight:600;letter-spacing:-.03em;margin:0 0 20px}
-p{font-size:28px;line-height:1.32;margin:0 0 30px;opacity:.9}
-.bar{width:56px;height:6px;background:${accent};border-radius:3px;margin-bottom:26px}
-.foot{position:absolute;left:72px;bottom:72px;z-index:2}`,
+    ctx,
+    `${BANDS}
+.mark{position:absolute;right:-13cqw;bottom:-15cqw;width:84cqw;opacity:.13;pointer-events:none}
+/* Kleiner und flacher angeschnitten als das Bildlogo: zwei Versalien bei 62cqw
+   laufen seitlich aus dem Format und lesen sich als zufällige Blöcke. */
+.mono{font-family:${ctx.theme.headingFont};font-size:36cqw;line-height:.78;font-weight:900;letter-spacing:-.06em;width:auto;right:-2cqw;bottom:-6cqw}
+.main{max-width:72cqw;gap:2.4cqw}
+.headline{font-size:8.4cqw;max-height:33cqw}
+.copy{max-height:9cqw;opacity:.9}`,
     `${mark}
-<div class="body"><div class="bar"></div><h1>${headline(post)}</h1><p>${subline(post)}</p>${ctaChip(ctx)}</div>
-<div class="foot">${logoMark(ctx, { w: 150, h: 72 })}</div>`
+<div class="safe">${brandRow(ctx)}
+<div class="main"><div class="bar"></div><h1 class="headline fit" data-fit data-min="28">${headline(post)}</h1><p class="copy fit" data-fit data-min="15">${subline(post)}</p></div>
+<div class="foot">${ctaChip(ctx)}</div></div>`
   );
 }
 
