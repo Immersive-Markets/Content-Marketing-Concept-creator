@@ -160,8 +160,8 @@ function coverSlide(ctx) {
   const dateLabel = new Intl.DateTimeFormat("de-DE", { day: "numeric", month: "long", year: "numeric" }).format(now).toUpperCase();
   // Dunkle Deckfläche: `logo` ist bereits die Dunkel-Fassung aus lib/logo.js.
   // Der Aufhell-Filter kommt nur noch, wenn keine echte helle Fassung existiert
-  // und die Datei ein SVG ist — bei Rastergrafiken stattdessen die weiße Platte,
-  // sonst wird aus dem Logo ein massiver Block.
+  // und das Logo eine Silhouette auf transparentem Grund ist — bringt es eigene
+  // Fläche mit, stattdessen die weiße Platte, sonst wird es ein massiver Block.
   const logoStil = `height:46px;display:block;filter:${ctx.theme?.logoOnDark ?? "brightness(0) invert(1)"}`;
   const logoImg = logo
     ? (ctx.theme?.logoDarkPlate

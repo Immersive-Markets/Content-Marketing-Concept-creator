@@ -281,12 +281,12 @@ function logoMonogram(ctx) {
   // die Monochrom-Reduktion gewollt (und unabhängig von der Logo-Fassung, die
   // logoMark() unten im Fuß korrekt und unverfälscht setzt).
   const markFilter = String(ink).toLowerCase() === "#ffffff" ? "brightness(0) invert(1)" : "brightness(0)";
-  // theme.logoDarkPlate meldet genau den Fall, der hier schadet: ein Rasterlogo
-  // mit deckendem Hintergrund und ohne helle Gegenfassung. Invertiert wird daraus
+  // theme.logoDarkPlate meldet genau den Fall, der hier schadet: ein Logo mit
+  // eigener deckender Fläche und ohne helle Gegenfassung. Invertiert wird daraus
   // kein Monogramm, sondern ein grauer Kasten quer über die Fläche. Dann tragen
   // die Initialen die Rolle — sie sind ohnehin der vorgesehene Ersatz.
-  const rasterKasten = Boolean(ctx.theme?.logoDarkPlate);
-  const mark = logo && !rasterKasten
+  const flaechenKasten = Boolean(ctx.theme?.logoDarkPlate);
+  const mark = logo && !flaechenKasten
     ? `<img class="mark" src="${logo}" alt="" style="filter:${markFilter}">`
     : `<div class="mark mono">${escapeHtml(initials(company))}</div>`;
   return shell(

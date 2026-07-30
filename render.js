@@ -405,12 +405,12 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
   // aus älteren Läufen kennt die Felder nicht: dann greift der alte Weg.
   const sel = input.asset_selection;
   const altLauf = sel.logo_hell === undefined;
-  // Bei einem Altlauf wird die Hell/Dunkel-Lage hier nachgemessen — das braucht
-  // eine Page (lib/logo-tone.js) und passiert deshalb erst nach dem
-  // Browser-Start weiter unten. Bis dahin gilt der neutrale Wert.
+  // Bei einem Altlauf werden Helligkeitslage und eigene Fläche hier nachgemessen
+  // — das braucht eine Page (lib/logo-tone.js) und passiert deshalb erst nach
+  // dem Browser-Start weiter unten. Bis dahin gelten neutrale Werte.
   theme.logoOnLight = altLauf ? "none" : sel.logo_hell_filter;
-  theme.logoOnDark = altLauf ? "brightness(0) invert(1)" : sel.logo_dunkel_filter;
-  theme.logoDarkPlate = altLauf ? true : Boolean(sel.logo_dunkel_platte);
+  theme.logoOnDark = altLauf ? "none" : sel.logo_dunkel_filter;
+  theme.logoDarkPlate = altLauf ? false : Boolean(sel.logo_dunkel_platte);
   const logoHell = dataUri(outDir, altLauf ? sel.logo : sel.logo_hell);
   const logoDunkel = dataUri(outDir, altLauf ? sel.logo : sel.logo_dunkel);
   const renderedDir = ensureDir(path.join(outDir, "rendered"));
@@ -436,12 +436,16 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
   const renderedFiles = { social: [], cards: [] };
 
   try {
-    // Altlauf: `asset_selection` kennt die Fassungsfelder nicht. Die Lage des
-    // Logos wird pixelbasiert gemessen (nicht aus dem SVG-Quelltext geraten —
-    // daran hing der schwarze Klotz auf jedem Druckstück).
+    // Altlauf: `asset_selection` kennt die Fassungsfelder nicht. Beides wird
+    // pixelbasiert gemessen statt geraten — aus dem SVG-Quelltext kam der
+    // schwarze Klotz auf jedem Druckstück, aus dem Dateiformat der weiße Klotz
+    // auf jeder dunklen Fläche. Dieselbe Regel wie in lib/logo.js: eigene
+    // Fläche → unverändert auf weißer Platte, sonst Aufhell-Filter.
     if (altLauf) {
       const ton = await analyseLogoTon(page, logoHell);
       theme.logoOnLight = ton.dunkeln ? "brightness(0)" : "none";
+      theme.logoOnDark = ton.eigeneFlaeche ? "none" : "brightness(0) invert(1)";
+      theme.logoDarkPlate = ton.eigeneFlaeche;
     }
 
     // Ein echtes Kundenfoto als Anmutungsreferenz für generierte Motive — damit
