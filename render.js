@@ -1,7 +1,11 @@
 /**
  * render.js — Stufe 6: Rendert aus marketing-package.json eine HTML-Vorschau,
- * zwölf Social-Motive (1080x1080, KI-generiert mit HTML-Fallback) und
- * Visitenkarten-Entwürfe als PNG.
+ * zwölf Social-Motive (1080x1080), A5-Flyer und Visitenkarten-Entwürfe.
+ *
+ * Arbeitsteilung: Das Creative zeichnet IMMER der HTML-Renderer — Typografie,
+ * Logo, Markenfarben und Raster sind damit exakt und reproduzierbar. Das
+ * Bildmodell liefert nur noch Fotos für Foto-Archetypen, denen der Crawl-Pool
+ * keines hergab (siehe lib/social-image-prompt.js).
  *
  * Template-basiert: Farben und Fonts kommen aus dem CI-Profil. Extrahierte
  * Font-Namen werden als CSS-Font-Stack gesetzt (mit Fallback); erkannte
@@ -11,7 +15,6 @@
  * Aufruf: node render.js output/<firmen-slug>
  */
 
-import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -19,6 +22,8 @@ import QRCode from "qrcode";
 import { readJson, writeText, ensureDir, emptyDir, asArray, dataUri } from "./lib/io.js";
 import { slugify, escapeHtml } from "./lib/text.js";
 import { layoutMeta } from "./lib/layout.js";
+import { artDirection, resolveColorway } from "./lib/art-direction.js";
+import { passendeVarianten, A5_PX } from "./flyer-layouts.js";
 import { logoNeedsDarkening } from "./lib/logo.js";
 import { channelCards, pillarCards, planRows, seoRows, seoRecs } from "./lib/content-sections.js";
 import { SOCIAL_LAYOUTS } from "./social-layouts.js";
@@ -73,110 +78,6 @@ function themeFromProfile(profile) {
   };
 }
 
-// ── Farb-Helfer für die Motiv-Colorways ──────────────────────────────────
-
-function rgbOf(hex) {
-  const clean = String(hex ?? "").replace("#", "").trim();
-  const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
-  if (!/^[0-9a-f]{6}$/i.test(full)) return null;
-  return [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16));
-}
-
-/** Relative Luminanz nach WCAG. */
-function relLuminance(hex) {
-  const rgb = rgbOf(hex);
-  if (!rgb) return 0;
-  const [r, g, b] = rgb.map((v) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-function contrast(a, b) {
-  const [x, y] = [relLuminance(a), relLuminance(b)].sort((m, n) => n - m);
-  return (x + 0.05) / (y + 0.05);
-}
-
-/** Schrift auf einer Fläche: Weiß oder die dunkle Textfarbe — was besser trägt. */
-function inkOn(surface, darkInk) {
-  return contrast(surface, "#ffffff") >= contrast(surface, darkInk) ? "#ffffff" : darkInk;
-}
-
-/** Hellt einen Ton Richtung Weiß auf (0 = unverändert, 1 = weiß). */
-function tint(hex, amount) {
-  const rgb = rgbOf(hex);
-  if (!rgb) return hex;
-  return `#${rgb.map((v) => Math.round(v + (255 - v) * amount).toString(16).padStart(2, "0")).join("")}`;
-}
-
-/**
- * Buntheit als HSV-Sättigung (0–1): (max − min) / max.
- *
- * Bewusst nicht die HSL-Sättigung — die schießt bei fast weißen Tönen nach oben
- * (#fdeee6 kommt dort auf 0,85, obwohl das ein blasses Creme ist) und würde
- * harmlose Pastellflächen aussperren. Über max normiert liegt derselbe Ton bei
- * 0,09, ein Neongrün dagegen bei 1,0.
- */
-function saturation(hex) {
-  const rgb = rgbOf(hex);
-  if (!rgb) return 0;
-  const max = Math.max(...rgb);
-  const min = Math.min(...rgb);
-  return max === 0 ? 0 : (max - min) / max;
-}
-
-/**
- * Taugt eine Farbe als 1080x1080-Vollfläche?
- *
- * Nein, wenn sie hochchromatisch UND hell ist — das ist die Signatur der
- * Neon-CTA-Farben (Vetter #bfff00, sipgate #deff00), die als Vollfläche wie ein
- * Fehldruck wirken. Bewusst UND, nicht ODER: ein tiefes Markenrot (#cc0000,
- * Sättigung 1,0 / Luminanz 0,13) oder ein Pastellblau (#8ed1fc, Sättigung 0,95 /
- * Luminanz 0,58) sind vollflächig völlig in Ordnung; eine ODER-Verknüpfung
- * hätte über die Hälfte aller Bestandsprofile ausgesperrt.
- */
-function taugtAlsFlaeche(hex, theme) {
-  if (saturation(hex) > 0.6 && relLuminance(hex) > 0.65) return false;
-  // Ein Akzent, der sich vom Hintergrund nicht abhebt, macht aus dem
-  // "akzent"-Colorway eine Kopie von "hell" (z.B. #ffffff auf weißem Grund).
-  if (contrast(hex, theme.background) < 1.5) return false;
-  return true;
-}
-
-/**
- * Löst einen Colorway zu konkreten Farben auf. Der Akzent muss sich sichtbar
- * vom Primärton abheben, sonst ist der "akzent"-Colorway nur ein zweites
- * "dunkel" — genau der Effekt, der die Motive bisher gleich aussehen ließ.
- *
- * Der abhebende Akzent wird aber nur dann zur FLÄCHE, wenn er das verträgt.
- * Sonst bleibt er Akzentelement (Balken, Chips) und die Fläche wird ein
- * aufgehellter Primärton.
- */
-function paletteFor(colorway, theme) {
-  const abhebend = theme.accents.find((hex) => contrast(hex, theme.primary) >= 3) ?? null;
-  const flaechentauglich = abhebend && taugtAlsFlaeche(abhebend, theme) ? abhebend : null;
-  const surface =
-    colorway === "hell" ? theme.background
-    : colorway === "akzent" ? (flaechentauglich ?? tint(theme.primary, 0.88))
-    : theme.primary;
-  const ink = inkOn(surface, theme.text);
-  // Der Akzent auf der Fläche muss ebenfalls tragen (Balken, Kreise, Pillen).
-  const accent =
-    [...theme.accents, theme.secondary, theme.primary].find((hex) => contrast(hex, surface) >= 2.5)
-    ?? (ink === "#ffffff" ? "#ffffff" : theme.primary);
-  // Textfarbe, die AUF dem Akzent trägt (für CTA-Chips) — nicht identisch mit ink,
-  // das gegen die Fläche rechnet.
-  const ctaInk = inkOn(accent, theme.text);
-  // Sagt den Archetypen, ob der Akzent großflächige Elemente verträgt
-  // (Scheiben, Blöcke) oder nur schmale (Balken, Chips) — der Flächendeckel.
-  const accentFlaechig = taugtAlsFlaeche(accent, theme);
-  return {
-    surface, ink, accent, ctaInk, accentFlaechig,
-    logoFilter: ink === "#ffffff" ? "brightness(0) invert(1)" : "brightness(0)",
-  };
-}
-
 function logoMarkup(logo, alt, className = "logo") {
   if (!logo) return `<div class="${className} logo-text">${escapeHtml(alt)}</div>`;
   return `<img class="${className}" src="${logo}" alt="${escapeHtml(alt)}">`;
@@ -185,11 +86,24 @@ function logoMarkup(logo, alt, className = "logo") {
 // ── Social-Motiv (1080x1080) ─────────────────────────────────────────────
 
 /**
+ * Typografischer Gegenpart je Foto-Archetyp.
+ *
+ * Nur für den Notfall: ein Foto-Archetyp ohne Foto zeigt eine graue Platzhalter-
+ * fläche. Der Wechsel wird geloggt und im Report vermerkt — er ist ein sichtbarer
+ * Ausweichweg, kein stiller Fallback.
+ */
+const TYPO_ERSATZ = {
+  "photo-full": "type-hero",
+  "photo-split": "accent-geometric",
+  "photo-frame": "statement-quote",
+};
+
+/**
  * Wählt den Archetyp-Renderer aus social-layouts.js. Ein Motiv trägt bewusst
  * kein Plattform-Label mehr — das war ein Render-Artefakt, das keine Agentur
  * ins Creative brennt; der Report labelt jedes Motiv ohnehin.
  */
-function socialHtml(post, company, theme, logos, hero) {
+function socialHtml(post, company, theme, ad, logos, hero, claim) {
   const layout = post.visual?.layout;
   const render = SOCIAL_LAYOUTS[layout];
   if (!render) {
@@ -198,16 +112,25 @@ function socialHtml(post, company, theme, logos, hero) {
       "Paket vermutlich aus einer älteren Version — bitte 'node generate.js <dir>' erneut ausführen."
     );
   }
-  const palette = paletteFor(post.visual.colorway, theme);
+  // Die Rollen der Firma, überschrieben von dem, was auf DIESER Fläche trägt.
+  const palette = { ...ad, ...resolveColorway(post.visual.colorway, ad) };
   // Erst hier steht fest, ob die Fläche hell oder dunkel ist — entsprechend
   // die passende Logo-Fassung. logoPlatte sagt dem Layout, ob die weiße Platte
   // wirklich nötig ist (Raster ohne helle Gegenfassung) oder nicht.
   const aufDunkel = palette.ink === "#ffffff";
-  const logo = (aufDunkel ? logos.dunkel : logos.hell) ?? logos.hell ?? logos.dunkel;
+  // Die weiße Platte macht den Grund unter dem Logo hell — dann gilt auch die
+  // helle Fassung samt hellem Filter. Andernfalls invertieren wir ein weißes
+  // Logo auf eine weiße Platte und liefern einen leeren Kasten aus.
+  const platte = aufDunkel && theme.logoDarkPlate;
+  const aufHellemGrund = !aufDunkel || platte;
+  const logo = (aufHellemGrund ? logos.hell : logos.dunkel) ?? logos.hell ?? logos.dunkel;
   return render({
-    post, company, theme, logo, hero, ...palette,
-    logoFilter: aufDunkel ? theme.logoOnDark : theme.logoOnLight,
-    logoPlatte: aufDunkel && theme.logoDarkPlate,
+    post, company, claim, theme, logo, hero, ...palette,
+    logoFilter: aufHellemGrund ? theme.logoOnLight : theme.logoOnDark,
+    logoPlatte: platte,
+    // Beide Fassungen mitgeben: Foto-Layouts setzen ihre Marke auf den Scrim
+    // (dunkler Grund), auch wenn die Fläche darunter hell ist.
+    logos,
   });
 }
 
@@ -230,10 +153,29 @@ function businessCardBackHtml(card, theme, logo, qrData, tagline) {
 </style></head><body><div class="card"><div class="accent"></div>${logoMarkup(logo, card.company_name)}<div class="message">${escapeHtml(card.company_name)}<br><span style="color:${theme.accent}">${escapeHtml(tagline)}</span></div><div class="qr"><img src="${qrData}" alt="QR-Code"></div><div class="note">Website öffnen</div></div></body></html>`;
 }
 
+/**
+ * Wartet auf den Textfit aus lib/art-direction.js.
+ *
+ * `fitAll()` läuft erst NACH document.fonts.ready und verkleinert dann iterativ.
+ * Ohne diesen Haltepunkt entsteht das Bild währenddessen — und die Überläufe,
+ * gegen die der Fit gebaut wurde, stehen im ausgelieferten PNG.
+ *
+ * Dokumente ohne Fit (Visitenkarten, Briefbogen) setzen das Flag nie; deshalb
+ * wird nur gewartet, wenn das Skript überhaupt vorhanden ist.
+ */
+async function awaitTextFit(page) {
+  const hatFit = await page.evaluate(() => typeof window.fitAll === "function").catch(() => false);
+  if (!hatFit) return;
+  await page.waitForFunction(() => window.__fitReady === true, null, { timeout: 5000 }).catch(() => {
+    console.warn("  ⚠ Textfit nicht innerhalb von 5 s abgeschlossen — Motiv kann Überläufe zeigen.");
+  });
+}
+
 async function screenshotHtml(page, html, file, width, height) {
   await page.setViewportSize({ width, height });
   await page.setContent(html, { waitUntil: "load" });
   await page.evaluate(() => document.fonts?.ready).catch(() => {});
+  await awaitTextFit(page);
   await page.screenshot({ path: file, type: "png" });
 }
 
@@ -259,10 +201,11 @@ async function rasterRefUri(page, outDir, relativePath, { size = 768, background
   }
 }
 
-async function pdfFromHtml(page, html, file) {
+async function pdfFromHtml(page, html, file, format = "A4") {
   await page.setContent(html, { waitUntil: "load" });
   await page.evaluate(() => document.fonts?.ready).catch(() => {});
-  await page.pdf({ path: file, format: "A4", printBackground: true });
+  await awaitTextFit(page);
+  await page.pdf({ path: file, format, printBackground: true });
 }
 
 // ── A4-Druckstücke (Flyer, Briefbogen, Rechnungsvorlage) ─────────────────
@@ -282,57 +225,6 @@ function a4Doc(theme, css, body) {
 html,body{margin:0;width:210mm;height:297mm;overflow:hidden;font-family:${theme.bodyFont};color:${theme.text};background:#fff}
 .fill{color:#8a93a6;font-style:italic}
 ${css}</style></head><body>${body}</body></html>`;
-}
-
-/** Gemeinsamer Fuß (Kontakt + QR) für beide Flyer-Varianten. */
-function flyerFoot(contact, qrData) {
-  return `<div class="foot">
-<div class="block"><strong>${escapeHtml(contact.company_name)}</strong>${fill(contact.address)}</div>
-<div class="block"><strong>Kontakt</strong>${fill(contact.phone)}<br>${fill(contact.email)}<br>${escapeHtml(contact.website)}</div>
-<div><div class="qr"><img src="${qrData}" alt="QR-Code"></div><div class="qr-hint">Website öffnen</div></div>
-</div>`;
-}
-
-/**
- * Gemeinsames Flyer-CSS. Der Bogen ist eine Flex-Spalte über die volle A4-Höhe;
- * der Fuß liegt per `margin-top:auto` unten IM FLUSS — nicht mehr absolut. Damit
- * kann der CTA-Block nicht mehr unter den Footer rutschen (früheres Artefakt
- * unter der Aufzählung).
- */
-function flyerCss(theme) {
-  return `
-.sheet{display:flex;flex-direction:column;width:210mm;height:297mm;overflow:hidden}
-.head{display:flex;justify-content:space-between;align-items:center;padding:14mm 16mm 8mm;flex:none}
-.logo{max-width:44mm;max-height:22mm;filter:${theme.logoOnLight}}.logo-text{font-size:22px;font-weight:800;color:${theme.primary}}
-.head .rule{flex:1;height:2.2mm;background:${theme.accent};margin-left:12mm;border-radius:2mm}
-.stage{background:${theme.primary};color:#fff;padding:15mm 16mm;position:relative;flex:none}
-.stage h1{font-family:${theme.headingFont};font-size:42px;line-height:1.08;letter-spacing:-.02em;margin:0 0 6mm;max-width:150mm}
-.stage p{font-size:18px;line-height:1.45;margin:0;max-width:150mm;opacity:.92}
-.stage .accent{position:absolute;left:0;top:0;bottom:0;width:5mm;background:${theme.accent}}
-.usps{padding:9mm 16mm 6mm;display:grid;gap:6mm;flex:none}
-.usp{display:grid;grid-template-columns:14mm 1fr;gap:5mm;align-items:start}
-.usp .num{width:11mm;height:11mm;border-radius:50%;background:${theme.accent};color:${theme.primary};font-weight:800;font-size:18px;display:flex;align-items:center;justify-content:center}
-.usp h3{font-family:${theme.headingFont};font-size:19px;margin:0 0 2mm;color:${theme.primary}}
-.usp p{font-size:14px;line-height:1.5;margin:0}
-.cta{margin:2mm 16mm 9mm;padding:6mm 10mm;background:${theme.background};border-left:5mm solid ${theme.accent};border-radius:3mm;font-family:${theme.headingFont};font-size:19px;color:${theme.primary};font-weight:700}
-.foot{margin-top:auto;background:${theme.primary};color:#fff;padding:9mm 16mm;display:flex;justify-content:space-between;align-items:center;gap:10mm;flex:none}
-.foot .block{font-size:13px;line-height:1.65}.foot strong{display:block;font-size:15px;margin-bottom:1.5mm}
-.foot .qr{width:26mm;height:26mm;background:#fff;border-radius:2.5mm;padding:1.8mm;flex:none}.foot .qr img{width:100%;height:100%}
-.foot .qr-hint{font-size:10.5px;text-align:center;opacity:.85;margin-top:1.5mm}`;
-}
-
-function flyerHtml(flyer, theme, logo, qrData) {
-  const uspCards = flyer.usps.map((usp, i) => `
-<div class="usp"><span class="num">${i + 1}</span><div><h3>${escapeHtml(usp.title)}</h3><p>${escapeHtml(usp.text)}</p></div></div>`).join("");
-  const contact = flyer.contact;
-  return a4Doc(theme, flyerCss(theme),
-    `<div class="sheet">
-<div class="head">${logoMarkup(logo, contact.company_name)}<div class="rule"></div></div>
-<div class="stage"><div class="accent"></div><h1>${escapeHtml(flyer.headline)}</h1><p>${escapeHtml(flyer.subline)}</p></div>
-<div class="usps">${uspCards}</div>
-<div class="cta">${escapeHtml(flyer.cta)}</div>
-${flyerFoot(contact, qrData)}
-</div>`);
 }
 
 /**
@@ -460,9 +352,16 @@ td{padding:2.6mm 2mm;border-bottom:.2mm solid #e3e6ec}
 
 // ── HTML-Report ──────────────────────────────────────────────────────────
 
+/** Wie die Bildherkunft im Report benannt wird. */
+const BILDQUELLE_LABEL = {
+  crawl: "Foto der Firma",
+  ki: "KI-Motiv",
+  keins: "typografisch",
+};
+
 function reportHtml(input, pkg, renderedFiles, theme, logo) {
   const cardsByPerson = renderedFiles.cards.map((entry) => `<article class="asset"><img src="${escapeHtml(entry.front)}" alt="Visitenkarte ${escapeHtml(entry.person)}"><strong>${escapeHtml(entry.person)}</strong><span>Vorderseite</span></article>`).join("");
-  const socials = renderedFiles.social.map((entry) => `<article class="asset"><img src="${escapeHtml(entry.file)}" alt="${escapeHtml(entry.id)}"><strong>${escapeHtml(entry.platform)} · ${escapeHtml(entry.headline)}</strong><span>${escapeHtml(entry.template || entry.layout)} · ${escapeHtml(entry.source === "ai" ? "KI" : "HTML")}</span></article>`).join("");
+  const socials = renderedFiles.social.map((entry) => `<article class="asset"><img src="${escapeHtml(entry.file)}" alt="${escapeHtml(entry.id)}"><strong>${escapeHtml(entry.platform)} · ${escapeHtml(entry.headline)}</strong><span>${escapeHtml(entry.layout)} · ${escapeHtml(BILDQUELLE_LABEL[entry.bildquelle] ?? "HTML")}</span></article>`).join("");
   // Nur Testläufe tragen ein Badge — echte Kundenausgaben bleiben unmarkiert.
   const modeBadge = pkg.meta.generator_mode === "offline" ? '<span class="badge">OFFLINE-TESTMODUS</span>' : "";
 
@@ -470,7 +369,15 @@ function reportHtml(input, pkg, renderedFiles, theme, logo) {
   // rendern weiterhin ohne diese Blöcke. Fragmente aus lib/content-sections.js.
   const seoSection = pkg.seo ? `<section class="container"><h2>SEO &amp; KI-Sichtbarkeit (GEO)</h2><p class="lead">${escapeHtml(pkg.seo.summary)}</p><div class="table-wrap"><table><thead><tr><th>Check</th><th>Status</th><th>Befund</th></tr></thead><tbody>${seoRows(pkg)}</tbody></table></div><h3>Empfehlungen</h3><div class="grid">${seoRecs(pkg)}</div></section>` : "";
 
-  const flyerSection = renderedFiles.flyer ? `<section class="container"><h2>Flyer</h2><div class="asset-grid"><article class="asset"><img src="${escapeHtml(renderedFiles.flyer.preview)}" alt="Flyer ${escapeHtml(input.company.short_name)}"><strong>${escapeHtml(pkg.flyer.headline)}</strong><span>A4 · druckfähig</span><a class="dl" href="${escapeHtml(renderedFiles.flyer.pdf)}" download>PDF herunterladen</a></article></div></section>` : "";
+  const flyerCards = asArray(renderedFiles.flyer)
+    .map(
+      (f) =>
+        `<article class="asset"><img src="${escapeHtml(f.preview)}" alt="Flyer ${escapeHtml(f.titel)} — ${escapeHtml(input.company.short_name)}"><strong>${escapeHtml(f.titel)}</strong><span>A5 · druckfähig</span><a class="dl" href="${escapeHtml(f.pdf)}" download>PDF herunterladen</a></article>`
+    )
+    .join("");
+  const flyerSection = flyerCards
+    ? `<section class="container"><h2>Flyer</h2><div class="asset-grid">${flyerCards}</div></section>`
+    : "";
 
   const printSection = renderedFiles.print ? `<section class="container"><h2>Briefbogen &amp; Rechnungsvorlage</h2><div class="asset-grid"><article class="asset"><img src="${escapeHtml(renderedFiles.print.briefbogen.preview)}" alt="Briefbogen"><strong>Briefbogen</strong><span>A4 · druckfähig</span><a class="dl" href="${escapeHtml(renderedFiles.print.briefbogen.pdf)}" download>PDF herunterladen</a></article><article class="asset"><img src="${escapeHtml(renderedFiles.print.rechnung.preview)}" alt="Rechnungsvorlage"><strong>Rechnungsvorlage</strong><span>A4 · Muster mit Platzhaltern</span><a class="dl" href="${escapeHtml(renderedFiles.print.rechnung.pdf)}" download>PDF herunterladen</a></article></div></section>` : "";
 
@@ -490,6 +397,9 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
   // Ein Zeitfenster je Lauf — Landingpage und Brief müssen dasselbe Datum nennen.
   writeLeadWindow(outDir);
   const theme = themeFromProfile(profile);
+  // Farbrollen einmal je Firma: Markenfläche + genau eine Signalfarbe. Alle
+  // Creatives zeichnen daraus, damit Motive und Flyer dieselbe Handschrift haben.
+  const ad = artDirection(theme);
 
   // Hell/Dunkel-Fassung kommt aus derive.js (lib/logo.js). Liegt eine echte
   // Gegenfassung vor, wird sie benutzt statt gefiltert — ein CSS-Filter macht
@@ -504,17 +414,16 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
   theme.logoDarkPlate = altLauf ? true : Boolean(sel.logo_dunkel_platte);
   const logoHell = dataUri(outDir, altLauf ? sel.logo : sel.logo_hell);
   const logoDunkel = dataUri(outDir, altLauf ? sel.logo : sel.logo_dunkel);
-  // Referenzbild für die KI und Fälle ohne Flächenbezug: das gewählte Logo selbst.
-  const logo = dataUri(outDir, sel.logo);
   const renderedDir = ensureDir(path.join(outDir, "rendered"));
   const socialDir = emptyDir(path.join(renderedDir, "social"));
   const cardDir = emptyDir(path.join(renderedDir, "business-cards"));
 
-  // KI-Bildgenerierung ist der Standardweg, sobald ein OpenRouter-Key vorliegt.
-  // Der Brand-Block wird EINMAL gebaut und über alle Motive wiederverwendet.
+  // Das Creative zeichnet IMMER der HTML-Renderer. Das Bildmodell liefert nur
+  // noch Fotos für Foto-Archetypen, denen der Crawl-Pool keines hergab.
+  // Der Motiv-Block wird EINMAL gebaut und über alle Bilder wiederverwendet.
   const brandBlock = aiImages ? buildBrandBlock(profile) : null;
-  if (aiImages) console.log(`  ▶ Social-Motive per KI (${DEFAULT_IMAGE_MODEL}), HTML-Renderer als Fallback`);
-  else console.log("  ▶ Social-Motive per HTML-Renderer (kein OpenRouter-Key bzw. --no-ai-images)");
+  console.log("  ▶ Social-Motive per HTML-Renderer (Typografie, Marke, Farbe)");
+  if (aiImages) console.log(`    Fotolücken per KI-Motiv (${DEFAULT_IMAGE_MODEL})`);
 
   let browser;
   try {
@@ -528,45 +437,56 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
   const renderedFiles = { social: [], cards: [] };
 
   try {
-    // Logo einmal als Raster-Referenz (SVG-Logos lehnt Gemini sonst ab).
-    const logoRef = aiImages ? await rasterRefUri(page, outDir, input.asset_selection.logo) : null;
+    // Ein echtes Kundenfoto als Anmutungsreferenz für generierte Motive — damit
+    // die Bildwelt zusammenbleibt. Raster (SVG → PNG), sonst lehnt das Modell ab.
+    const stilRef = aiImages
+      ? await (async () => {
+          const erstes = pkg.social_posts.map((p) => p.visual.asset_path).find(Boolean);
+          return erstes ? rasterRefUri(page, outDir, erstes) : null;
+        })()
+      : null;
 
     for (const post of pkg.social_posts) {
-      const hero = dataUri(outDir, post.visual.asset_path);
       const fileName = `${post.id}.png`;
       const outFile = path.join(socialDir, fileName);
-      let source = "html";
+      const brauchtBild = Boolean(layoutMeta(post.visual.layout)?.needsImage);
+      let hero = dataUri(outDir, post.visual.asset_path);
+      let bildquelle = hero ? "crawl" : "keins";
 
-      // 1) KI-Pfad (Standard): Prompt aus Brand-Block + Vorlage, Logo (+ Foto)
-      //    als Referenzbilder. Scheitert er, fällt GENAU dieser Post sichtbar
-      //    auf den HTML-Renderer zurück — kein stiller Fallback.
-      if (aiImages) {
+      // Fotolücke schließen: Foto-Archetyp, für den der Pool nichts hergab.
+      // Das Modell liefert NUR das Foto — Text, Logo und Farbe kommen aus HTML.
+      if (brauchtBild && !hero && aiImages) {
         try {
-          // hero existiert nur bei Foto-Vorlagen (assignLayouts koppelt asset_path daran).
-          // Referenzbilder als Raster (SVG → PNG), sonst lehnt das Bildmodell sie ab.
-          const heroRef = await rasterRefUri(page, outDir, post.visual.asset_path);
-          const references = [logoRef, heroRef].filter(Boolean);
-          const prompt = buildPostPrompt(brandBlock, post, { hasReference: Boolean(heroRef) });
-          const { buffer } = await generateImage({ prompt, referenceImages: references });
-          fs.writeFileSync(outFile, buffer);
-          source = "ai";
+          const prompt = buildPostPrompt(brandBlock, post, { hasReference: Boolean(stilRef) });
+          const { buffer, mediaType } = await generateImage({
+            prompt,
+            referenceImages: [stilRef].filter(Boolean),
+          });
+          hero = `data:${mediaType};base64,${buffer.toString("base64")}`;
+          bildquelle = "ki";
         } catch (error) {
-          console.warn(`  ⚠ KI-Bild für ${post.id} fehlgeschlagen (${error.message}) — HTML-Fallback.`);
-          source = "html-fallback";
+          console.warn(`  ⚠ KI-Motiv für ${post.id} fehlgeschlagen (${error.message}).`);
         }
       }
 
-      // 2) HTML-Renderer (Fallback bzw. Standard ohne Key). Bild-Layouts hat
-      //    assignLayouts() nur dort vergeben, wo ein auflösbares Bild existiert.
-      if (source !== "ai") {
-        if (layoutMeta(post.visual.layout)?.needsImage && !hero) {
-          throw new Error(
-            `Post ${post.id}: Fallback-Layout "${post.visual.layout}" braucht ein Bild, ` +
-            `asset_path ${JSON.stringify(post.visual.asset_path)} ist nicht auflösbar.`
-          );
-        }
-        await screenshotHtml(page, socialHtml(post, input.company.short_name, theme, { hell: logoHell, dunkel: logoDunkel }, hero), outFile, 1080, 1080);
+      // Immer noch kein Foto für einen Foto-Archetyp? Dann wäre die Bildfläche
+      // ein grauer Kasten. Statt hart abzubrechen wechselt GENAU dieser Post auf
+      // den typografischen Gegenpart — sichtbar im Log und im Report, nicht still.
+      let motiv = post;
+      if (brauchtBild && !hero) {
+        const ersatz = TYPO_ERSATZ[post.visual.layout] ?? "type-hero";
+        console.warn(`  ⚠ ${post.id}: kein Foto verfügbar — Archetyp "${post.visual.layout}" → "${ersatz}".`);
+        motiv = { ...post, visual: { ...post.visual, layout: ersatz } };
+        (renderedFiles.socialWarnings ??= []).push(
+          `${post.id}: ohne Foto gerendert (Archetyp auf "${ersatz}" gewechselt).`
+        );
       }
+
+      await screenshotHtml(
+        page,
+        socialHtml(motiv, input.company.short_name, theme, ad, { hell: logoHell, dunkel: logoDunkel }, hero, profile.firma?.claim_slogan),
+        outFile, 1080, 1080
+      );
 
       renderedFiles.social.push({
         id: post.id,
@@ -574,18 +494,20 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
         platform: post.platform,
         headline: post.headline,
         template: post.visual.template,
-        layout: post.visual.layout,
+        layout: motiv.visual.layout,
         colorway: post.visual.colorway,
-        source,
+        // Bezeichnet seit dem Rollentausch die HERKUNFT DES FOTOS, nicht den
+        // Renderer — gezeichnet wird jedes Motiv per HTML.
+        bildquelle,
         file: `social/${fileName}`,
       });
     }
-    const aiCount = renderedFiles.social.filter((s) => s.source === "ai").length;
-    const fallbackCount = renderedFiles.social.filter((s) => s.source === "html-fallback").length;
-    if (aiImages) {
-      console.log(`  ✓ Social-Motive: ${aiCount} per KI, ${fallbackCount} per HTML-Fallback`);
-      if (fallbackCount) renderedFiles.socialWarnings = [`${fallbackCount} Motiv(e) per HTML-Fallback statt KI generiert (siehe Konsolen-Log).`];
-    }
+    const proQuelle = (q) => renderedFiles.social.filter((s) => s.bildquelle === q).length;
+    console.log(
+      `  ✓ Social-Motive: ${proQuelle("crawl")} mit Foto aus dem Crawl` +
+      (proQuelle("ki") ? `, ${proQuelle("ki")} mit KI-Motiv` : "") +
+      `, ${proQuelle("keins")} typografisch`
+    );
 
     // Tagline aus Call C; alte Pakete fallen auf Claim bzw. den früheren Fixtext zurück.
     const cardTagline = pkg.flyer?.card_tagline || profile.firma?.claim_slogan || "Kompetenz sichtbar machen.";
@@ -602,10 +524,54 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
     if (pkg.flyer) {
       const flyerDir = emptyDir(path.join(renderedDir, "flyer"));
       const qrData = await QRCode.toDataURL(pkg.flyer.qr_target, { margin: 1, width: 420, errorCorrectionLevel: "M" });
-      const html = flyerHtml(pkg.flyer, theme, logoHell, qrData);
-      await pdfFromHtml(page, html, path.join(flyerDir, "flyer-a4.pdf"));
-      await screenshotHtml(page, html, path.join(flyerDir, "flyer-preview.png"), A4_PX.width, A4_PX.height);
-      renderedFiles.flyer = { pdf: "flyer/flyer-a4.pdf", preview: "flyer/flyer-preview.png" };
+      // Motiv für den Bogen: das erste Bild, das ein Post schon inhaltlich
+      // ausgewählt hat — sonst das erste nutzbare aus dem Profil. Kein neues
+      // Auswahlverfahren, damit Flyer und Motive dieselbe Bildwelt zeigen.
+      const flyerHero =
+        pkg.social_posts.map((p) => dataUri(outDir, p.visual.asset_path)).find(Boolean) ??
+        asArray(profile.assets?.bilder)
+          .map((b) => dataUri(outDir, typeof b === "string" ? b : b?.pfad))
+          .find(Boolean) ??
+        null;
+
+      const flyerCtx = {
+        flyer: pkg.flyer,
+        contact: pkg.flyer.contact,
+        cta: pkg.flyer.cta,
+        qr: qrData,
+        hero: flyerHero,
+        produkte: asArray(profile.produkte).filter((p) => p?.name),
+        company: input.company.short_name,
+        claim: profile.firma?.claim_slogan,
+        theme,
+        // Beide Fassungen: das Kopfband des Leistungsbogens und der Scrim des
+        // Unternehmensprofils liegen dunkel, auch wenn der Bogen Papier ist.
+        logos: { hell: logoHell, dunkel: logoDunkel },
+      };
+
+      renderedFiles.flyer = [];
+      for (const variante of passendeVarianten(flyerCtx)) {
+        const palette = { ...ad, ...resolveColorway(variante.colorway, ad) };
+        const aufDunkel = palette.ink === "#ffffff";
+        const platte = aufDunkel && theme.logoDarkPlate;
+        const aufHellemGrund = !aufDunkel || platte;
+        const html = variante.render({
+          ...flyerCtx,
+          ...palette,
+          logo: (aufHellemGrund ? logoHell : logoDunkel) ?? logoHell ?? logoDunkel,
+          logoFilter: aufHellemGrund ? theme.logoOnLight : theme.logoOnDark,
+          logoPlatte: platte,
+        });
+        await pdfFromHtml(page, html, path.join(flyerDir, `flyer-${variante.id}-a5.pdf`), "A5");
+        await screenshotHtml(page, html, path.join(flyerDir, `flyer-${variante.id}.png`), A5_PX.width, A5_PX.height);
+        renderedFiles.flyer.push({
+          id: variante.id,
+          titel: variante.titel,
+          pdf: `flyer/flyer-${variante.id}-a5.pdf`,
+          preview: `flyer/flyer-${variante.id}.png`,
+        });
+      }
+      console.log(`  ✓ Flyer: ${renderedFiles.flyer.map((f) => f.titel).join(", ")} (A5)`);
     }
 
     if (pkg.stationery) {
@@ -655,7 +621,7 @@ export async function renderPackage(outDir, { aiImages = hasOpenRouterKey(), off
 
   console.log(`✔ Rendering abgeschlossen: ${reportFile}`);
   const extras = [
-    renderedFiles.flyer ? "Flyer (PDF + Vorschau)" : null,
+    asArray(renderedFiles.flyer).length ? `${asArray(renderedFiles.flyer).length} A5-Flyer (PDF + Vorschau)` : null,
     renderedFiles.print ? "Briefbogen + Rechnungsvorlage (PDF + Vorschau)" : null,
     renderedFiles.deck ? `Pitch-Deck (${renderedFiles.deck.slides} Folien, HTML + PDF)` : null,
   ].filter(Boolean);
