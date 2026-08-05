@@ -41,6 +41,30 @@ const packageSchemaFile = path.join(here, "schemas", "marketing-package.schema.j
 const MAX_BUSINESS_CARDS = 3;
 
 /**
+ * Ausgabebudget je KI-Call in diesem Modul.
+ *
+ * max_tokens ist eine Obergrenze, keine Reservierung — abgerechnet wird nur,
+ * was tatsächlich erzeugt wird. Ein knappes Limit spart also nichts, kostet im
+ * Ernstfall aber den ganzen Lauf: bei muellerhydraulik.de brach der Posts-Call
+ * mit "Antwort bei max_tokens (20000) abgeschnitten" ab, dann erneut im
+ * Wiederholungsversuch (Netzwerk-Timeout danach ist ein Folgefehler des ersten
+ * Abbruchs, kein eigenständiges Problem).
+ *
+ * posts liegt bewusst am höchsten: seit produkt_ref (mind. 4 begründete
+ * Produktbindungen) und dem auf 30 statt 12 Bilder gewachsenen Bild-Katalog
+ * ist sowohl der Kontext als auch die pro Post verlangte Begründungstiefe
+ * größer als beim ursprünglichen Limit. bildKatalog selbst ist aus demselben
+ * Grund angehoben — 30 statt 12 Bildbewertungen im Ausgabe-JSON.
+ */
+const GENERATE_MAX_TOKENS = {
+  bildKatalog: 8_000,
+  strategyAndPlan: 20_000,
+  posts: 32_000,
+  seoAndFlyer: 12_000,
+  pitch: 16_000,
+};
+
+/**
  * Wie viele Foto-Slots höchstens per KI-Motiv gefüllt werden dürfen.
  *
  * Zwei, nicht sechs: ein Kit, dessen Fotowelt mehrheitlich generiert ist, zeigt
@@ -285,7 +309,7 @@ Antworte auf Deutsch.`;
   ];
 
   const result = await structuredCall({
-    system, content, schema: bildKatalogSchema(), maxTokens: 4000, model: FAST_MODEL,
+    system, content, schema: bildKatalogSchema(), maxTokens: GENERATE_MAX_TOKENS.bildKatalog, model: FAST_MODEL,
   });
   // Nur Einträge behalten, die auf einen tatsächlich geschickten Pfad zeigen.
   const erlaubt = new Set(mitgeschickt);
@@ -410,7 +434,7 @@ ${JSON.stringify(social, null, 2)}
 
 Erstelle strategy und content_plan.`;
 
-  return structuredCall({ system, content, schema: subSchema(["strategy", "content_plan"]), maxTokens: 16_000 });
+  return structuredCall({ system, content, schema: subSchema(["strategy", "content_plan"]), maxTokens: GENERATE_MAX_TOKENS.strategyAndPlan });
 }
 
 async function generatePosts(profile, input, strategy, contentPlan, bildKatalog) {
@@ -484,7 +508,7 @@ ${JSON.stringify(bildKatalog, null, 2)}
 
 Erstelle die 12 social_posts — genau einen je Contentplan-Eintrag.`;
 
-  return structuredCall({ system, content, schema: postsRequestSchema(), maxTokens: 20_000 });
+  return structuredCall({ system, content, schema: postsRequestSchema(), maxTokens: GENERATE_MAX_TOKENS.posts });
 }
 
 /** Audit-Sicht für den Prompt: Scorecard komplett, dazu die 10 auffälligsten Seiten. */
@@ -553,7 +577,7 @@ ${JSON.stringify(strategy, null, 2)}
 
 Erstelle seo und flyer.`;
 
-  return structuredCall({ system, content, schema: seoFlyerRequestSchema(), maxTokens: 8_000 });
+  return structuredCall({ system, content, schema: seoFlyerRequestSchema(), maxTokens: GENERATE_MAX_TOKENS.seoAndFlyer });
 }
 
 /**
@@ -654,7 +678,7 @@ ${JSON.stringify(social, null, 2)}
 
 Erstelle pitch.`;
 
-  return structuredCall({ system, content, schema: pitchRequestSchema(), maxTokens: 12_000 });
+  return structuredCall({ system, content, schema: pitchRequestSchema(), maxTokens: GENERATE_MAX_TOKENS.pitch });
 }
 
 // ── Offline-Testmodus (deterministisch, klar markiert) ──────────────────
