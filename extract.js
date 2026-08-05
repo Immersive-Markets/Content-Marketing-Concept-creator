@@ -56,6 +56,25 @@ function buildPagesBlock(pagesData, plan) {
  */
 const MERGE_ONLY_FELDER = { produkte: ["bilder"] };
 
+/**
+ * Ausgabebudget je Extraktions-Call.
+ *
+ * `max_tokens` ist eine Obergrenze, keine Reservierung — abgerechnet wird nur,
+ * was tatsächlich erzeugt wird. Ein zu knappes Limit kostet dagegen den ganzen
+ * Lauf: die Antwort bricht mitten im JSON ab und structuredCall wirft
+ * "Antwort bei max_tokens abgeschnitten". Genau das passierte bei
+ * muellerhydraulik.de im Firma-Call (viele Personen + Belegzitate bei 6000).
+ *
+ * `produkte` liegt bewusst am höchsten: seit der LLM-Seitenauswahl kommen bis
+ * zu 8 Angebotsseiten statt 2 in den Call, der Katalog ist entsprechend länger.
+ */
+const EXTRACT_MAX_TOKENS = {
+  visual: 8_000,
+  firma: 16_000,
+  produkte: 24_000,
+  verbal: 8_000,
+};
+
 /** Schema-Teile aus ci-profile.schema.json zu einem Call-Schema zusammensetzen. */
 function buildCallSchema(keys, extraProperties = {}) {
   const full = JSON.parse(fs.readFileSync(path.join(here, "ci-profile.schema.json"), "utf8"));
@@ -149,7 +168,7 @@ erstelle den Visual-Identity-Teil des CI-Profils.`;
     system: SYSTEM_VISUAL,
     content: [...screenshots.map(imageBlock), { type: "text", text: userText }],
     schema,
-    maxTokens: 6000,
+    maxTokens: EXTRACT_MAX_TOKENS.visual,
     denullify: true,
   });
   return writeResult(outDir, "extraction-visual.json", result);
@@ -200,7 +219,7 @@ ${pagesBlock}
 Extrahiere die Firmendaten (inkl. Personen der Geschäftsführung und Quellenbelegen).`;
 
   console.log(`▶ Call 2/4: Firma + Personen (Modell ${MODEL})`);
-  const result = await structuredCall({ system: SYSTEM_FIRMA, content: userText, schema, maxTokens: 6000, denullify: true });
+  const result = await structuredCall({ system: SYSTEM_FIRMA, content: userText, schema, maxTokens: EXTRACT_MAX_TOKENS.firma, denullify: true });
   if (result.firma && result.firma.gruendungsjahr === 0) result.firma.gruendungsjahr = null;
   return writeResult(outDir, "extraction-firma.json", result);
 }
@@ -237,7 +256,7 @@ ${pagesBlock}
 Extrahiere die Produkte und Leistungen.`;
 
   console.log(`▶ Call 3/4: Produkte (Modell ${MODEL})`);
-  const result = await structuredCall({ system: SYSTEM_PRODUKTE, content: userText, schema, maxTokens: 8000, denullify: true });
+  const result = await structuredCall({ system: SYSTEM_PRODUKTE, content: userText, schema, maxTokens: EXTRACT_MAX_TOKENS.produkte, denullify: true });
   return writeResult(outDir, "extraction-produkte.json", result);
 }
 
@@ -277,7 +296,7 @@ ${pagesBlock}
 Analysiere die verbale Identität (Tone of Voice, Sprachmuster, Kernbotschaften, Werte).`;
 
   console.log(`▶ Call 4/4: Verbal Identity (Modell ${MODEL})`);
-  const result = await structuredCall({ system: SYSTEM_VERBAL, content: userText, schema, maxTokens: 6000, denullify: true });
+  const result = await structuredCall({ system: SYSTEM_VERBAL, content: userText, schema, maxTokens: EXTRACT_MAX_TOKENS.verbal, denullify: true });
   return writeResult(outDir, "extraction-verbal.json", result);
 }
 
