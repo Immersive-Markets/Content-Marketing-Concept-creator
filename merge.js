@@ -48,6 +48,66 @@ function normalizeBilder(bilder) {
   );
 }
 
+/** Pfad-Vergleich ohne abschließenden Slash — "/armaturen" == "/armaturen/". */
+function pfadSchluessel(url) {
+  try {
+    return new URL(url).pathname.replace(/\/+$/, "") || "/";
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Produktkatalog belastbar machen: URL gegen die tatsächlich gecrawlten Seiten
+ * prüfen, dann die Bilder dieser Seite deterministisch anhängen.
+ *
+ * Beim Echtermann-Lauf trugen alle sechs Produkte `url: "https://echtermann.de/"`
+ * — das Modell hatte nur die Homepage gesehen und die URL geraten. Eine geratene
+ * URL ist schlimmer als keine: sie sieht wie ein Beleg aus. Deshalb hier
+ * entweder ein Treffer aus der Crawl-Liste oder `null`.
+ *
+ * Die Bildzuordnung braucht bewusst KEIN LLM: assets.bilder[].quelle_seite und
+ * produkte[].url zeigen auf dieselbe Seite, der Abgleich ist nachprüfbar und
+ * kann nichts erfinden.
+ *
+ * Bilder werden aber NUR von echten Angebotsseiten übernommen. Zeigt die
+ * Produkt-URL auf die Homepage — der Normalfall, wenn keine Produktseite
+ * gecrawlt wurde —, bekämen sonst alle Produkte denselben Satz Homepage-Bilder
+ * als angebliche Produktfotos. Sechs Produkte mit identischen "Belegen" sind
+ * schlechter als sechs ohne.
+ */
+const BILDFAEHIGE_KATEGORIEN = new Set(["leistungen", "referenzen"]);
+
+function verknuepfeProdukte(produkte, gecrawlteSeiten, bilder, kategorien = {}) {
+  const seitenNachPfad = new Map();
+  const kategorieNachPfad = new Map();
+  for (const url of gecrawlteSeiten) {
+    const key = pfadSchluessel(url);
+    if (!key) continue;
+    seitenNachPfad.set(key, url);
+    kategorieNachPfad.set(key, kategorien[url] ?? null);
+  }
+
+  const bilderNachSeite = new Map();
+  for (const b of bilder) {
+    const key = pfadSchluessel(b.quelle_seite);
+    if (!key) continue;
+    if (!bilderNachSeite.has(key)) bilderNachSeite.set(key, []);
+    bilderNachSeite.get(key).push(b.pfad);
+  }
+
+  return produkte.map((p) => {
+    const key = pfadSchluessel(p.url);
+    const treffer = key ? seitenNachPfad.get(key) : null;
+    const bildfaehig = treffer && BILDFAEHIGE_KATEGORIEN.has(kategorieNachPfad.get(key));
+    return {
+      ...p,
+      url: treffer ?? null,
+      bilder: bildfaehig ? (bilderNachSeite.get(key) ?? []) : [],
+    };
+  });
+}
+
 /**
  * Logos auf das Objektformat heben. Alte assets.json kennt nur Pfad-Strings —
  * ohne quelle_url bleibt die Zuordnung zur primaer_url offen, resolveLogo()
@@ -80,12 +140,26 @@ export async function merge(outDir) {
   const rawSignalsFile = path.join(outDir, "raw-signals.json");
   const rawSignals = fs.existsSync(rawSignalsFile) ? loadJson(rawSignalsFile) : {};
 
+  // Vor dem Profil-Literal, weil der Produktkatalog beides braucht.
+  const seitenUrls = pagesData.seiten.map((p) => p.url);
+  const bilderNorm = normalizeBilder(assets.bilder);
+  // url → kategorie, damit lib/pages.js die beim Crawl getroffene Entscheidung
+  // liest statt sie aus dem Pfad neu zu raten.
+  const seitenKategorienMap = Object.fromEntries(
+    pagesData.seiten.filter((p) => p.kategorie).map((p) => [p.url, p.kategorie])
+  );
+
   const profile = {
     meta: {
       schema_version: 2,
       quelle_url: pagesData.quelle_url,
       extrahiert_am: new Date().toISOString(),
-      gecrawlte_seiten: pagesData.seiten.map((p) => p.url),
+      gecrawlte_seiten: seitenUrls,
+      seiten_kategorien: seitenKategorienMap,
+      // Datenlücken aus dem Crawl durchreichen — generate.js hebt sie in den
+      // QA-Report und degradiert dort den Status.
+      auswahl_methode: pagesData.auswahl_methode ?? null,
+      datenluecken: pagesData.datenluecken ?? [],
       extraktions_confidence: {
         farben: visual.confidence?.farben ?? null,
         fonts: visual.confidence?.fonts ?? null,
@@ -110,11 +184,16 @@ export async function merge(outDir) {
     verbal_identity: verbal.verbal_identity,
     // Einträge ohne Namen sind unbrauchbar und würden — da "name" hier ein
     // Pflicht-String ist — nur die Schema-Validierung sprengen.
-    produkte: (produkte.produkte ?? []).filter((p) => p?.name),
+    produkte: verknuepfeProdukte(
+      (produkte.produkte ?? []).filter((p) => p?.name),
+      seitenUrls,
+      bilderNorm,
+      seitenKategorienMap
+    ),
     assets: {
       logo: normalizeLogos(assets.logo, assets.favicon),
       favicon: assets.favicon ?? null,
-      bilder: normalizeBilder(assets.bilder),
+      bilder: bilderNorm,
       screenshots: assets.screenshots || [],
       fonts: [],
     },

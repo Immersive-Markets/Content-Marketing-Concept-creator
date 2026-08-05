@@ -17,20 +17,43 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectSocialProfiles } from "./lib/social-links.js";
 import { masseAusDatei } from "./lib/image-size.js";
+import { bereiteKandidatenVor, waehleSeitenLLM } from "./lib/page-selection.js";
 
-const MAX_EXTRA_PAGES = 6; // zusätzlich zur Homepage
-const MAX_IMAGES_DOWNLOAD = 24;
+const MAX_PAGES_TOTAL = 14; // inkl. Homepage
+const MAX_PRODUKT_PAGES = 8; // eigenes Kontingent für Leistungs-/Referenzseiten
+const MAX_IMAGES_DOWNLOAD = 48;
+/**
+ * Bilder je Seite. Ohne diese Quote kapert eine einzelne Seite den Pool: bei
+ * Echtermann kamen 12 von 21 Bildern von /kontakt/ (Händler-Icons). Mit jetzt
+ * bis zu 14 statt 4 Seiten wäre das Missverhältnis noch deutlich größer.
+ */
+const MAX_IMAGES_PER_PAGE = 6;
 const VIEWPORT = { width: 1440, height: 900 };
 const NAV_TIMEOUT = 30_000;
 
-// Seitenauswahl: eine Seite pro Kategorie (beste Übereinstimmung gewinnt),
-// Leistungen/Produkte dürfen bis zu 2 Seiten stellen.
+/**
+ * Pflichtseiten — deterministisch per Regex, ergänzt durch die Direkt-Probe.
+ *
+ * Leistungen und Referenzen stehen hier bewusst NICHT MEHR: die Pfad-Regex
+ * trifft die Rubrikvokabel („/produkte/"), nicht den Sachbegriff
+ * („/armaturen/"). Genau daran sind bei Echtermann alle sechs Produktseiten
+ * gescheitert. Diese Auswahl übernimmt jetzt lib/page-selection.js.
+ */
 const PAGE_CATEGORIES = [
   { name: "ueber_uns", re: /ueber|über|about|unternehmen|firma|team|wir-/i, max: 1 },
-  { name: "leistungen", re: /leistung|produkt|service|angebot|loesung|lösung|portfolio|sortiment/i, max: 2 },
   { name: "kontakt", re: /kontakt|contact/i, max: 1 },
   { name: "impressum", re: /impressum|imprint/i, max: 1 },
-  { name: "referenzen", re: /referenz|projekt|case/i, max: 1 },
+];
+
+/**
+ * Reine Notauswahl, wenn der LLM-Call ausfällt. Identisch zur früheren
+ * Heuristik — sie ist schwach, aber besser als gar keine Angebotsseite. Ein
+ * Lauf, der hierauf zurückfällt, wird in pages.json als `regex_fallback`
+ * markiert und im QA-Report gemeldet.
+ */
+const FALLBACK_KATEGORIEN = [
+  { name: "leistungen", re: /leistung|produkt|service|angebot|loesung|lösung|portfolio|sortiment/i, max: 4 },
+  { name: "referenzen", re: /referenz|projekt|case/i, max: 2 },
 ];
 
 // Cookie-Banner: erst ausblenden (kein Consent), dann versuchen, per
@@ -358,24 +381,68 @@ async function collectPageAssets(page) {
       });
     }
 
+    /**
+     * Größte verfügbare Variante statt der fürs Layout gerenderten.
+     *
+     * `naturalWidth` meldet die Auflösung, die der Browser aus dem srcset
+     * ausgewählt hat — bei Echtermann 600×400. Das Original steht im selben
+     * srcset mit 1200w (0,96 MP) und lag damit weit über der Pool-Schwelle,
+     * an der die 600×400-Variante mit 0,24 MP gescheitert ist. Betroffen waren
+     * u.a. das Teamfoto und das Firmengebäude von 1933. WordPress liefert so
+     * ziemlich jedes Bild aus, das Muster ist also der Normalfall.
+     *
+     * Die Höhe wird über das Seitenverhältnis hochgerechnet; exakt gemessen
+     * wird nach dem Download per masseAusDatei().
+     */
+    const besteQuelle = (img) => {
+      const aktuellUrl = abs(img.currentSrc || img.src);
+      const aktuell = { url: aktuellUrl, breite: img.naturalWidth || 0, hoehe: img.naturalHeight || 0 };
+
+      // srcset des <img> und aller <source> eines umgebenden <picture>.
+      const rohSets = [img.getAttribute("srcset") || ""];
+      const picture = img.closest("picture");
+      if (picture) {
+        picture.querySelectorAll("source[srcset]").forEach((s) => rohSets.push(s.getAttribute("srcset") || ""));
+      }
+
+      let beste = null;
+      for (const roh of rohSets) {
+        for (const eintrag of roh.split(",")) {
+          const teile = eintrag.trim().split(/\s+/);
+          const url = abs(teile[0]);
+          const treffer = /^(\d+)w$/.exec(teile[1] || "");
+          if (!url || !treffer) continue;
+          const breite = Number(treffer[1]);
+          if (!beste || breite > beste.breite) beste = { url, breite };
+        }
+      }
+
+      if (!beste || beste.breite <= aktuell.breite) return aktuell;
+      const verhaeltnis = aktuell.breite > 0 ? aktuell.hoehe / aktuell.breite : 0;
+      return {
+        url: beste.url,
+        breite: beste.breite,
+        hoehe: verhaeltnis ? Math.round(beste.breite * verhaeltnis) : 0,
+      };
+    };
+
     const images = [];
     const seenImages = new Set();
     document.querySelectorAll("img").forEach((img) => {
-      const u = abs(img.currentSrc || img.src);
+      // Gate weiterhin auf der gerenderten Variante: ein Tracking-Pixel bleibt
+      // ein Pixel, egal was im srcset steht.
+      if (img.naturalWidth <= 200 || img.naturalHeight <= 200) return;
+      const quelle = besteQuelle(img);
+      const u = quelle.url;
       if (!u || seenImages.has(u)) return;
-      if (
-        img.naturalWidth > 200 &&
-        img.naturalHeight > 200 &&
-        !/\/(icons?|flags?)\/|pixel|tracking|captcha|\.svg\?rev/i.test(u)
-      ) {
-        seenImages.add(u);
-        images.push({
-          url: u,
-          alt: img.alt?.trim() || null,
-          breite: img.naturalWidth,
-          hoehe: img.naturalHeight,
-        });
-      }
+      if (/\/(icons?|flags?)\/|pixel|tracking|captcha|\.svg\?rev/i.test(u)) return;
+      seenImages.add(u);
+      images.push({
+        url: u,
+        alt: img.alt?.trim() || null,
+        breite: quelle.breite || null,
+        hoehe: quelle.hoehe || null,
+      });
     });
 
     const ogImage = abs(document.querySelector('meta[property="og:image"]')?.content);
@@ -414,7 +481,23 @@ const SITEMAP_LOC_RE = /<loc>\s*(.*?)\s*<\/loc>/g;
 const MAX_SUB_SITEMAPS = 3;
 // Shop-Sitemaps listen zuerst Artikel/Kategorien — CMS-Seiten (Impressum,
 // Über uns) stehen, wenn überhaupt, in einer eigenen Unter-Sitemap.
-const SITEMAP_CONTENT_HINT = /(page|site|content|cms|custom|main|index)/i;
+//
+// Wird auf den DATEINAMEN angewandt, nicht auf die volle URL: jede
+// Sub-Sitemap-URL enthält das Wort "sitemap" und damit "site", womit der Filter
+// ausnahmslos alles traf und die Sortierung ein No-Op war. Das Suffix
+// "-sitemap" wird vorher entfernt, sonst matcht "site" weiterhin immer.
+const SITEMAP_CONTENT_HINT = /(page|content|cms|custom|main|index)/i;
+
+/** Dateiname einer Sitemap-URL ohne "-sitemap"/".xml" — Basis für den Hint. */
+function sitemapKennung(loc) {
+  try {
+    return new URL(loc).pathname.split("/").pop()
+      .replace(/\.xml$/i, "")
+      .replace(/[-_]?sitemap[-_]?/gi, "");
+  } catch {
+    return "";
+  }
+}
 
 async function fetchXmlLocs(context, url) {
   try {
@@ -437,8 +520,8 @@ async function fetchSitemapUrls(context, origin) {
   // Impressum/Über uns nie gecrawlt wurden.
   if (locs.every((l) => l.endsWith(".xml"))) {
     const ordered = [
-      ...locs.filter((l) => SITEMAP_CONTENT_HINT.test(l)),
-      ...locs.filter((l) => !SITEMAP_CONTENT_HINT.test(l)),
+      ...locs.filter((l) => SITEMAP_CONTENT_HINT.test(sitemapKennung(l))),
+      ...locs.filter((l) => !SITEMAP_CONTENT_HINT.test(sitemapKennung(l))),
     ].slice(0, MAX_SUB_SITEMAPS);
     pageLocs = (await Promise.all(ordered.map((l) => fetchXmlLocs(context, l)))).flat();
   }
@@ -479,38 +562,37 @@ async function probeWellKnownPages(context, origin, missingCategories) {
   return found;
 }
 
-/** Homepage + max. 6 weitere Seiten nach Kategorie-Keywords auswählen. */
-function selectPages(homepageUrl, candidateUrls) {
-  const selected = [homepageUrl];
-  const seen = new Set([new URL(homepageUrl).pathname]);
+/**
+ * Regex-Auswahl über eine Kategorienliste. Gibt `[{url, kategorie}]` zurück —
+ * die Kategorie wird ab hier MITGEFÜHRT statt später neu geraten.
+ *
+ * `ausschluss` sind bereits vergebene Pfade (Homepage, vorherige Runde).
+ */
+function selectByCategories(candidateUrls, kategorien, ausschluss = new Set(), limit = Infinity) {
+  const gewaehlt = [];
+  const seen = new Set(ausschluss);
 
-  for (const cat of PAGE_CATEGORIES) {
+  for (const cat of kategorien) {
     let taken = 0;
     for (const url of candidateUrls) {
-      if (taken >= cat.max || selected.length >= 1 + MAX_EXTRA_PAGES) break;
-      const u = new URL(url);
+      if (taken >= cat.max || gewaehlt.length >= limit) break;
+      let u;
+      try { u = new URL(url); } catch { continue; }
       if (seen.has(u.pathname)) continue;
       // Kurze Pfade bevorzugen (Hauptseiten statt tiefer Detailseiten)
       if (cat.re.test(u.pathname) && u.pathname.split("/").filter(Boolean).length <= 3) {
-        selected.push(url);
+        gewaehlt.push({ url, kategorie: cat.name });
         seen.add(u.pathname);
         taken++;
       }
     }
   }
-  return selected;
+  return gewaehlt;
 }
 
-/** Welche PAGE_CATEGORIES deckt eine Auswahl ab? (ohne Homepage) */
-function coveredCategories(urls) {
-  const covered = new Set();
-  for (const url of urls.slice(1)) {
-    const { pathname } = new URL(url);
-    for (const cat of PAGE_CATEGORIES) {
-      if (cat.re.test(pathname)) covered.add(cat.name);
-    }
-  }
-  return covered;
+/** Welche Kategorien deckt eine Auswahl ab? (Homepage zählt nicht mit) */
+function coveredCategories(seiten) {
+  return new Set(seiten.filter((s) => s.kategorie !== "homepage").map((s) => s.kategorie));
 }
 
 function extFromUrlOrType(url, contentType) {
@@ -538,6 +620,70 @@ async function downloadAsset(context, url, destDir, baseName) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Größenparameter von CMS-Bildproxys.
+ *
+ * Zweite Ausprägung desselben Problems wie srcset: Hydrokomp (HubSpot) liefert
+ * `…/100-4_Kupplungssysteme.png?width=440&height=576` aus und führt im srcset
+ * KEINE Breitendeskriptoren — die srcset-Auswahl greift dort also nicht. Ohne
+ * die Größenparameter liefert derselbe Pfad das Original:
+ *   ?width=440 → 440×440 · ?width=1600 → 600×600 · ohne → 600×600
+ * (Proxys skalieren nicht hoch, die Obergrenze ist immer das Original.)
+ * Betroffen waren 33 von 43 Bildern; dasselbe Muster haben Shopify, imgix,
+ * Cloudinary und WordPress-Plugins mit `?w=`.
+ *
+ * Es werden NUR Größenparameter angefasst — Identitäts- oder Signaturparameter
+ * bleiben stehen, sonst bricht der Abruf bei signierten CDN-URLs.
+ *
+ * Angefragt wird die Breite NICHT unbegrenzt, sondern gedeckelt: die Anthropic-
+ * API weist Bilder über 2000 px Kantenlänge in Multi-Image-Requests mit HTTP 400
+ * ab, und der Vision-Katalog schickt bis zu 30 Bilder auf einmal. Ohne Deckel
+ * zog dieser Fix Hydrokomps 6560×4373-Pressefotos und ließ den kompletten Lauf
+ * scheitern. `?width=2000` liefert 2000×1333 — und bei kleineren Originalen
+ * unverändert das Original, weil Proxys nicht hochskalieren.
+ */
+const MAX_BILD_KANTE = 2000;
+const BREITEN_PARAMS = /^(width|w|maxwidth)$/i;
+const ANDERE_GROESSEN_PARAMS = /^(height|h|maxheight|size|resize|fit|crop|scale|dpr|length)$/i;
+
+function originalBildUrl(rawUrl) {
+  let u;
+  try { u = new URL(rawUrl); } catch { return null; }
+  const keys = [...u.searchParams.keys()];
+  const breitenKey = keys.find((k) => BREITEN_PARAMS.test(k));
+  if (!breitenKey && !keys.some((k) => ANDERE_GROESSEN_PARAMS.test(k))) return null;
+
+  // Höhe/Crop raus (die würden das Seitenverhältnis erzwingen), Breite hoch.
+  for (const k of keys) if (ANDERE_GROESSEN_PARAMS.test(k)) u.searchParams.delete(k);
+  if (breitenKey) u.searchParams.set(breitenKey, String(MAX_BILD_KANTE));
+
+  return u.href === rawUrl ? null : u.href;
+}
+
+/**
+ * Bild laden — nach Möglichkeit in Originalauflösung.
+ *
+ * Die parameterfreie Variante wird nur übernommen, wenn sie tatsächlich
+ * mindestens so groß ist wie die ausgelieferte. Manche CDNs liefern unter der
+ * nackten URL einen Platzhalter oder ein Thumbnail; und eine signierte URL
+ * ohne Parameter antwortet mit 403. Beide Fälle fallen still auf die
+ * ausgelieferte Variante zurück, statt das Bild zu verlieren.
+ */
+async function downloadBild(context, imgUrl, destDir, baseName, meta) {
+  const original = originalBildUrl(imgUrl);
+  if (original) {
+    const kandidat = await downloadAsset(context, original, destDir, baseName);
+    if (kandidat) {
+      const masse = masseAusDatei(kandidat);
+      if ((masse.breite ?? 0) >= (meta.breite ?? 0)) {
+        return { file: kandidat, quelle_url: original };
+      }
+    }
+  }
+  const file = await downloadAsset(context, imgUrl, destDir, baseName);
+  return file ? { file, quelle_url: imgUrl } : null;
 }
 
 async function vibrantPalette(imagePath) {
@@ -650,33 +796,90 @@ export async function crawl(startUrl, outputRoot = "output") {
     // während Shop-Sitemaps oft nur Artikel- und Kategorie-URLs listen.
     // Die Sitemap ergänzt, sie ersetzt die Navigation nicht mehr.
     let candidates = [...new Set([...internalLinks, ...sitemapUrls])];
-    let pageUrls = selectPages(url.href, candidates);
+    const homepagePfad = new URL(url.href).pathname;
 
-    // Pflichtseiten, die weder Navigation noch Sitemap hergeben, direkt probieren.
+    // Schritt 1 — Pflichtseiten deterministisch (Regex + Direkt-Probe).
+    let pflicht = selectByCategories(candidates, PAGE_CATEGORIES, new Set([homepagePfad]));
     const missing = ["impressum", "kontakt", "ueber_uns"].filter(
-      (c) => !coveredCategories(pageUrls).has(c)
+      (c) => !coveredCategories(pflicht).has(c)
     );
     if (missing.length) {
       const probed = await probeWellKnownPages(context, url.origin, missing);
       if (probed.length) {
         console.log(`  Direkt-Probe fand: ${probed.join(", ")}`);
         candidates = [...new Set([...probed, ...candidates])];
-        pageUrls = selectPages(url.href, candidates);
+        pflicht = selectByCategories(candidates, PAGE_CATEGORIES, new Set([homepagePfad]));
       }
     }
 
-    const covered = coveredCategories(pageUrls);
-    console.log(`  Seitenauswahl (${pageUrls.length}):\n    ${pageUrls.join("\n    ")}`);
-    for (const cat of ["impressum", "kontakt", "ueber_uns"]) {
-      if (!covered.has(cat)) console.warn(`  ⚠ Keine ${cat}-Seite gefunden — Firmendaten werden dünn.`);
+    // Schritt 2 — Angebots- und Referenzseiten per LLM. Die Pfad-Regex trifft
+    // hier die Rubrikvokabel statt den Sachbegriff; genau daran sind bei
+    // Echtermann alle sechs Produktseiten gescheitert.
+    const belegt = new Set([homepagePfad, ...pflicht.map((s) => new URL(s.url).pathname)]);
+    const nichtBelegt = (c) => {
+      try { return !belegt.has(new URL(c).pathname); } catch { return false; }
+    };
+    const llmKandidaten = bereiteKandidatenVor(candidates.filter(nichtBelegt), url.href);
+
+    let auswahlMethode = "llm";
+    let kuer = [];
+    if (llmKandidaten.length) {
+      const restBudget = Math.min(MAX_PRODUKT_PAGES, MAX_PAGES_TOTAL - 1 - pflicht.length);
+      try {
+        kuer = await waehleSeitenLLM(llmKandidaten, { firma: url.hostname, maxSeiten: restBudget });
+      } catch (error) {
+        // Ein Wiederholungsversuch — analog zu validatedCall() in generate.js.
+        console.warn(`  ⚠ Seitenauswahl-Call fehlgeschlagen (${error.message}) – ein Wiederholungsversuch.`);
+        try {
+          kuer = await waehleSeitenLLM(llmKandidaten, { firma: url.hostname, maxSeiten: restBudget });
+        } catch (zweiter) {
+          // Kein STILLER Fallback: die Notauswahl greift, wird aber in
+          // pages.json markiert und landet im QA-Report.
+          console.warn(`  ⚠ Seitenauswahl-Call erneut fehlgeschlagen (${zweiter.message}) – Notauswahl per Regex.`);
+          auswahlMethode = "regex_fallback";
+          kuer = selectByCategories(candidates, FALLBACK_KATEGORIEN, belegt, restBudget);
+        }
+      }
     }
+
+    const auswahl = [
+      { url: url.href, kategorie: "homepage" },
+      ...pflicht,
+      ...kuer.slice(0, MAX_PAGES_TOTAL - 1 - pflicht.length),
+    ];
+    const pageUrls = auswahl.map((s) => s.url);
+    const covered = coveredCategories(auswahl);
+
+    console.log(`  Seitenauswahl (${auswahl.length}, Methode: ${auswahlMethode}):`);
+    for (const s of auswahl) console.log(`    [${s.kategorie}] ${s.url}`);
+
+    // Fehlende Kategorien werden gesammelt statt nur geloggt: die Warnung
+    // "Keine leistungen-Seite gefunden" WURDE beim Echtermann-Lauf ausgegeben
+    // und ging im Scrollback unter, weil sie den QA-Report nie erreicht hat.
+    const datenluecken = [];
+    for (const cat of ["impressum", "kontakt", "ueber_uns"]) {
+      if (!covered.has(cat)) {
+        datenluecken.push(`Keine ${cat}-Seite gefunden — Firmendaten bleiben dünn.`);
+      }
+    }
+    if (!covered.has("leistungen")) {
+      datenluecken.push(
+        "Keine Produkt-/Leistungsseite identifiziert — der Produktkatalog wird nur aus der Homepage abgeleitet und ist ungeprüft."
+      );
+    }
+    if (auswahlMethode === "regex_fallback") {
+      datenluecken.push(
+        "Seitenauswahl per Notauswahl (Regex) statt per LLM — Angebotsseiten mit Sachbegriff-URLs wurden womöglich übersehen."
+      );
+    }
+    for (const luecke of datenluecken) console.warn(`  ⚠ ${luecke}`);
 
     // ── Alle Seiten crawlen: HTML, Fullpage-Screenshot, Text, Assets ──
     const pages = [];
     const socialHrefs = [];
     let subpageShotTaken = false;
-    for (let i = 0; i < pageUrls.length; i++) {
-      const pageUrl = pageUrls[i];
+    for (let i = 0; i < auswahl.length; i++) {
+      const { url: pageUrl, kategorie } = auswahl[i];
       try {
         if (i > 0) {
           await gotoAndSettle(page, pageUrl);
@@ -705,7 +908,10 @@ export async function crawl(startUrl, outputRoot = "output") {
         // und Noise-Knoten aus dem Live-DOM, dort hängen genau diese Links.
         for (const href of await collectSocialHrefs(page)) socialHrefs.push({ href, seite: pageUrl });
         const text = await extractPageText(page);
-        pages.push({ url: pageUrl, html_file: path.relative(outDir, htmlFile), text });
+        // Die Kategorie wandert MIT in pages.json. Ohne sie leitet lib/pages.js
+        // sie erneut aus der Pfad-Regex ab — "/armaturen/" wäre dort "sonstige"
+        // und bekäme im Produkt-Extract null Zeichenbudget.
+        pages.push({ url: pageUrl, kategorie, html_file: path.relative(outDir, htmlFile), text });
         console.log(`  ✓ ${pageUrl} (${text.length} Zeichen Text)`);
       } catch (err) {
         console.warn(`  ✗ ${pageUrl}: ${err.message}`);
@@ -764,23 +970,56 @@ export async function crawl(startUrl, outputRoot = "output") {
       if (f) assets.favicon = path.relative(outDir, f);
     }
 
-    // Größte Bilder zuerst (og:image ohne Maße wird vorne einsortiert)
-    const imageEntries = [...collectedImages.entries()].sort((a, b) => {
-      const area = (m) => (m.breite && m.hoehe ? m.breite * m.hoehe : 1200 * 630);
-      return area(b[1]) - area(a[1]);
-    }).slice(0, MAX_IMAGES_DOWNLOAD);
+    /**
+     * Bildauswahl: Quote je Seite, danach nach Seitentyp gestaffelt.
+     *
+     * Rein globale Flächensortierung ließ eine einzelne Seite den Pool kapern —
+     * bei Echtermann stellte /kontakt/ 12 von 21 Bildern (Händler-Icons in
+     * 256×256), während die Produktseiten gar nicht erst gecrawlt wurden. Mit
+     * bis zu 14 Seiten braucht es beides: eine Obergrenze je Seite und einen
+     * Vorrang für die Seiten, auf denen die Motive liegen.
+     */
+    const KATEGORIE_RANG = {
+      leistungen: 0, referenzen: 1, homepage: 2, ueber_uns: 3,
+      sonstige: 4, kontakt: 5, impressum: 6,
+    };
+    const rangDerSeite = new Map(auswahl.map((s) => [s.url, KATEGORIE_RANG[s.kategorie] ?? 4]));
+    const flaeche = (m) => (m.breite && m.hoehe ? m.breite * m.hoehe : 1200 * 630);
+
+    const proSeite = new Map();
+    for (const [imgUrl, meta] of collectedImages) {
+      const key = meta.quelle_seite ?? "";
+      if (!proSeite.has(key)) proSeite.set(key, []);
+      proSeite.get(key).push([imgUrl, meta]);
+    }
+    const imageEntries = [...proSeite.entries()]
+      .sort((a, b) => (rangDerSeite.get(a[0]) ?? 4) - (rangDerSeite.get(b[0]) ?? 4))
+      .flatMap(([, eintraege]) =>
+        eintraege
+          .sort((a, b) => flaeche(b[1]) - flaeche(a[1]))
+          .slice(0, MAX_IMAGES_PER_PAGE)
+      )
+      .slice(0, MAX_IMAGES_DOWNLOAD);
 
     for (let i = 0; i < imageEntries.length; i++) {
       const [imgUrl, meta] = imageEntries[i];
-      const f = await downloadAsset(context, imgUrl, bilderDir, `bild-${String(i + 1).padStart(2, "0")}`);
+      const geladen = await downloadBild(context, imgUrl, bilderDir, `bild-${String(i + 1).padStart(2, "0")}`, meta);
+      const f = geladen?.file;
       if (f) {
+        // Maße aus der Datei schlagen die DOM-Werte — dieselbe Begründung wie
+        // bei den Logos: die srcset-Breite ist eine Deklaration, die Datei ist
+        // die Wahrheit. Ohne das Nachmessen wandert eine hochgerechnete Höhe
+        // in den Proportionsfilter von lib/layout.js.
+        const ausDatei = masseAusDatei(f);
         assets.bilder.push({
           pfad: path.relative(outDir, f),
-          quelle_url: imgUrl,
+          // Die tatsächlich geladene URL, nicht die im DOM gefundene — sonst
+          // zeigt der Beleg auf eine Variante, die wir gar nicht gespeichert haben.
+          quelle_url: geladen.quelle_url,
           quelle_seite: meta.quelle_seite,
           alt_text: meta.alt,
-          breite: meta.breite,
-          hoehe: meta.hoehe,
+          breite: ausDatei.breite ?? meta.breite,
+          hoehe: ausDatei.hoehe ?? meta.hoehe,
         });
       }
     }
@@ -817,6 +1056,13 @@ export async function crawl(startUrl, outputRoot = "output") {
           quelle_url: url.href,
           gecrawlt_am: new Date().toISOString(),
           abdeckung: [...covered],
+          // "llm" oder "regex_fallback" — der Fallback ist ausdrücklich nicht
+          // still, er wird hier festgehalten und im QA-Report gemeldet.
+          auswahl_methode: auswahlMethode,
+          // Wandern in generate.js in qa-report.warnings und degradieren dort
+          // den Status. Ein console.warn im Crawl reicht nicht: es erscheint
+          // Minuten vor dem Ergebnis und geht im Scrollback unter.
+          datenluecken,
           seiten: pages,
         },
         null,

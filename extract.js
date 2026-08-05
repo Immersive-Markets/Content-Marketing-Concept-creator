@@ -29,7 +29,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
  * plan: Array von [kategorie, maxZeichenProSeite] in Prioritätsreihenfolge.
  */
 function buildPagesBlock(pagesData, plan) {
-  const categorized = pagesData.seiten.map((p, i) => ({ ...p, kategorie: categorize(p.url, i) }));
+  // Die beim Crawl entschiedene Kategorie hat Vorrang; categorize() ist nur
+  // noch der Notnagel für Crawls von vor der LLM-Seitenauswahl.
+  const categorized = pagesData.seiten.map((p, i) => ({
+    ...p,
+    kategorie: p.kategorie ?? categorize(p.url, i),
+  }));
   const used = new Set();
   const blocks = [];
   for (const [kategorie, maxChars] of plan) {
@@ -43,11 +48,25 @@ function buildPagesBlock(pagesData, plan) {
   return blocks.join("\n");
 }
 
+/**
+ * Felder, die merge.js deterministisch befüllt und die deshalb nicht in einem
+ * Extraktions-Call auftauchen dürfen. `produkte[].bilder` entsteht aus dem
+ * Abgleich assets.bilder[].quelle_seite === produkte[].url — vom Modell
+ * geraten wäre es genau der Beleg-Anschein, den wir vermeiden wollen.
+ */
+const MERGE_ONLY_FELDER = { produkte: ["bilder"] };
+
 /** Schema-Teile aus ci-profile.schema.json zu einem Call-Schema zusammensetzen. */
 function buildCallSchema(keys, extraProperties = {}) {
   const full = JSON.parse(fs.readFileSync(path.join(here, "ci-profile.schema.json"), "utf8"));
   const properties = {};
-  for (const key of keys) properties[key] = full.properties[key];
+  for (const key of keys) {
+    const node = full.properties[key];
+    for (const feld of MERGE_ONLY_FELDER[key] ?? []) {
+      delete node?.items?.properties?.[feld];
+    }
+    properties[key] = node;
+  }
   Object.assign(properties, extraProperties);
   const schema = {
     type: "object",

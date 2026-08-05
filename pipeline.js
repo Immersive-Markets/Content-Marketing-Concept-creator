@@ -5,6 +5,7 @@
  * Aufruf: node pipeline.js output/<firmen-slug> [--offline] [--deploy [--site <pfad>]]
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { deriveMarketingInput } from "./derive.js";
@@ -32,7 +33,29 @@ export async function runPackagePipeline(outDir, { offline = false, deploy = fal
   }
   // Frischen Brief in den Druckstapel legen (offline entsteht keiner).
   if (!offline) collectBriefe(path.dirname(path.resolve(outDir)), { only: outDir });
+  berichteDatenluecken(outDir);
   return file;
+}
+
+/**
+ * Datenlücken GANZ AM ENDE ausgeben.
+ *
+ * Sie werden bereits beim Crawl erkannt und dort geloggt — nur eben zehn
+ * Minuten und mehrere hundert Zeilen vor dem Ergebnis. Beim Echtermann-Lauf
+ * stand "⚠ Keine leistungen-Seite gefunden" im Protokoll und ist trotzdem
+ * niemandem aufgefallen. Das Letzte, was am Ende auf dem Schirm steht, ist der
+ * einzige Ort, der zuverlässig gelesen wird.
+ */
+function berichteDatenluecken(outDir) {
+  const qaFile = path.join(outDir, "qa", "qa-report.json");
+  if (!fs.existsSync(qaFile)) return;
+  let qa;
+  try { qa = JSON.parse(fs.readFileSync(qaFile, "utf8")); } catch { return; }
+  const luecken = qa.datenluecken ?? [];
+  if (!luecken.length) return;
+  console.log(`\n⚠ Datenlücken dieses Laufs (qa-report.status = ${qa.status}):`);
+  for (const l of luecken) console.log(`   • ${l}`);
+  console.log("   → Das Paket ist nutzbar, aber diese Stellen sind ungeprüft oder dünn.");
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

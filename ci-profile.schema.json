@@ -14,6 +14,20 @@
         "quelle_url": { "type": "string" },
         "extrahiert_am": { "type": "string", "format": "date-time" },
         "gecrawlte_seiten": { "type": "array", "items": { "type": "string" } },
+        "seiten_kategorien": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "url → kategorie, beim Crawl entschieden. Vorrang vor der Pfad-Heuristik in lib/pages.js."
+        },
+        "auswahl_methode": {
+          "type": ["string", "null"],
+          "description": "\"llm\" oder \"regex_fallback\" — wie die Seitenauswahl zustande kam."
+        },
+        "datenluecken": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Beim Crawl erkannte Lücken (fehlende Kategorien, Fallback-Auswahl). Wandern in den QA-Report."
+        },
         "extraktions_confidence": {
           "type": "object",
           "additionalProperties": false,
@@ -201,7 +215,12 @@
           "kurzbeschreibung": { "type": "string" },
           "nutzenversprechen": { "type": ["string", "null"] },
           "zielgruppe": { "type": ["string", "null"] },
-          "url": { "type": ["string", "null"] }
+          "url": { "type": ["string", "null"] },
+          "bilder": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Pfade aus assets.bilder von der Produktseite. Wird von merge.js deterministisch über quelle_seite gefüllt, NICHT vom LLM."
+          }
         }
       }
     },

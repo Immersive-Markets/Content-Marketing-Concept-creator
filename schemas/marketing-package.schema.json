@@ -66,12 +66,13 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "date", "platform", "pillar_id", "objective", "format", "topic", "core_message", "cta", "source_refs", "status"],
+        "required": ["id", "date", "platform", "pillar_id", "produkt_ref", "objective", "format", "topic", "core_message", "cta", "source_refs", "status"],
         "properties": {
           "id": { "type": "string" },
           "date": { "type": "string", "format": "date" },
           "platform": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
           "pillar_id": { "type": "string" },
+          "produkt_ref": { "type": "string", "description": "Name eines Eintrags aus produkte[], wenn der Beitrag ein konkretes Produkt/eine Leistung bespielt — sonst leerer String. Bindet den Beitrag an den Katalog und damit an dessen Bilder" },
           "objective": { "type": "string" },
           "format": { "type": "string" },
           "topic": { "type": "string" },
@@ -89,12 +90,13 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "date", "platform", "pillar_id", "headline", "body", "cta", "hashtags", "visual", "source_refs", "risk_flags", "status"],
+        "required": ["id", "date", "platform", "pillar_id", "produkt_ref", "headline", "body", "cta", "hashtags", "visual", "source_refs", "risk_flags", "status"],
         "properties": {
           "id": { "type": "string" },
           "date": { "type": "string", "format": "date", "description": "Termin aus dem zugehörigen content_plan-Eintrag — verankert den Post im 4-Wochen-Kalender" },
           "platform": { "type": "string", "enum": ["linkedin", "instagram", "facebook"] },
           "pillar_id": { "type": "string" },
+          "produkt_ref": { "type": "string", "description": "Name eines Eintrags aus produkte[], wenn der Beitrag ein konkretes Produkt/eine Leistung bespielt — sonst leerer String. Bindet den Beitrag an den Katalog und damit an dessen Bilder" },
           "headline": { "type": "string" },
           "body": { "type": "string" },
           "cta": { "type": "string" },
@@ -417,10 +419,11 @@
     "qa": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "warnings", "checks", "bildpool"],
+      "required": ["status", "warnings", "datenluecken", "checks", "bildpool"],
       "properties": {
-        "status": { "type": "string", "enum": ["needs_review"] },
+        "status": { "type": "string", "enum": ["needs_review", "unvollstaendig"], "description": "\"unvollstaendig\", wenn der Crawl Datenlücken gemeldet hat (fehlende Produktseite, Notauswahl) — maschinell filterbar" },
         "warnings": { "type": "array", "items": { "type": "string" } },
+        "datenluecken": { "type": "array", "items": { "type": "string" }, "description": "Aus meta.datenluecken durchgereicht: was der Crawl nicht abdecken konnte" },
         "checks": {
           "type": "array",
           "items": {
@@ -438,8 +441,11 @@
           "type": "object",
           "additionalProperties": false,
           "description": "Kuratierung des Motivpools: was drin ist und warum etwas draußen blieb. Ohne dieses Protokoll ist ein dünner oder leerer Pool nicht erklärbar",
-          "required": ["nutzbar", "ausgeschlossen"],
+          "required": ["verfuegbar", "genutzt", "ki_motive", "nutzbar", "ausgeschlossen"],
           "properties": {
+            "verfuegbar": { "type": "integer", "description": "Motive im kuratierten Pool" },
+            "genutzt": { "type": "integer", "description": "davon tatsächlich in Posts vergeben" },
+            "ki_motive": { "type": "integer", "description": "Foto-Slots ohne Poolbild, die beim Rendern ein KI-Motiv brauchen" },
             "nutzbar": { "type": "array", "items": { "type": "string" } },
             "ausgeschlossen": {
               "type": "array",

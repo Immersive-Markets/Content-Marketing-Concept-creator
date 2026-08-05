@@ -123,6 +123,10 @@ function compactProfile(profile) {
       nutzenversprechen: p.nutzenversprechen,
       zielgruppe: p.zielgruppe,
       url: p.url,
+      // Pfade der Bilder VON DIESER Produktseite (merge.js, deterministisch
+      // über quelle_seite). Das Modell soll Produkte mit echtem Bildmaterial
+      // im Contentplan bevorzugen.
+      bilder: asArray(p.bilder),
     })),
   };
 }
@@ -140,8 +144,15 @@ function bilderListe(profile, outDir) {
       .map((b) => (typeof b === "string" ? { pfad: b } : b))
       .map((b) => [b.pfad, b])
   );
-  const kategorien = seitenKategorien(asArray(profile.meta?.gecrawlte_seiten));
-  return pool.slice(0, 12).map((pfad) => {
+  const kategorien = seitenKategorien(
+    asArray(profile.meta?.gecrawlte_seiten),
+    profile.meta?.seiten_kategorien
+  );
+  // Deckel von 12 auf 30: die 12 stammen aus einer Zeit, in der der Pool nach
+  // den Filtern ohnehin winzig war (bei Echtermann: ein einziges Bild), und
+  // waren nie bindend. Mit korrigierter srcset-Auswahl und bis zu 14 gecrawlten
+  // Seiten wäre alles darüber nie bewertet worden und damit unbenutzbar.
+  return pool.slice(0, MAX_KATALOG_BILDER).map((pfad) => {
     const b = nachPfad.get(pfad) ?? {};
     return {
       pfad,
@@ -161,6 +172,20 @@ function bilderListe(profile, outDir) {
 const BILD_MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp" };
 /** Über dieser Größe wird ein Bild nicht mitgeschickt (Request-Budget). */
 const MAX_BILD_BYTES = 3 * 1024 * 1024;
+/**
+ * Harte API-Grenze: bei Multi-Image-Requests weist die Anthropic-API jedes Bild
+ * ab, dessen Kantenlänge 2000 px übersteigt — mit HTTP 400 für den GESAMTEN
+ * Call. Aufgefallen an Hydrokomps 6560×4373-Pressefotos, die der ganze Lauf mit
+ * "Pipeline fehlgeschlagen" quittierte.
+ *
+ * crawl.js deckelt die Anfrage bereits auf 2000 px, aber nur bei Websites mit
+ * Bildproxy. Wer ein großes Original direkt ausliefert, kommt hier an — deshalb
+ * steht die Grenze dort, wo sie gilt. Betroffene Bilder bleiben im Pool und
+ * damit verwendbar; sie bekommen nur keine Motivbeschreibung.
+ */
+const MAX_BILD_KANTE = 2000;
+/** Sicherheitsdeckel für den Vision-Katalog — greift nur bei Ausreißern. */
+const MAX_KATALOG_BILDER = 30;
 
 const bildKatalogSchema = () => ({
   type: "object",
@@ -204,18 +229,29 @@ export async function katalogisiereBilder(profile, outDir) {
 
   const blocks = [];
   const mitgeschickt = [];
+  const uebersprungen = [];
   for (const bild of liste) {
     const file = path.resolve(outDir, bild.pfad);
     const mime = BILD_MIME[path.extname(file).toLowerCase()];
     if (!mime || !fs.existsSync(file)) continue;
     const buf = fs.readFileSync(file);
     if (buf.length > MAX_BILD_BYTES) continue;
+    if (Math.max(bild.breite ?? 0, bild.hoehe ?? 0) > MAX_BILD_KANTE) {
+      uebersprungen.push(bild.pfad);
+      continue;
+    }
     blocks.push({
       type: "text",
       text: `Bild ${JSON.stringify(bild.pfad)} — alt_text: ${JSON.stringify(bild.alt_text)}, Fundseite: ${bild.seiten_kategorie ?? "unbekannt"}, ${bild.breite ?? "?"}×${bild.hoehe ?? "?"}`,
     });
     blocks.push({ type: "image", source: { type: "base64", media_type: mime, data: buf.toString("base64") } });
     mitgeschickt.push(bild.pfad);
+  }
+  if (uebersprungen.length) {
+    console.warn(
+      `  ⚠ ${uebersprungen.length} Bild(er) über ${MAX_BILD_KANTE} px nicht katalogisiert ` +
+      "(API-Grenze für Multi-Image-Requests) — im Pool, aber ohne Motivbeschreibung."
+    );
   }
   if (!blocks.length) return [];
 
@@ -254,6 +290,45 @@ Antworte auf Deutsch.`;
   // Nur Einträge behalten, die auf einen tatsächlich geschickten Pfad zeigen.
   const erlaubt = new Set(mitgeschickt);
   return asArray(result.bilder).filter((b) => erlaubt.has(b.pfad));
+}
+
+/**
+ * Posts mit produkt_ref bekommen ein Bild VON DER PRODUKTSEITE vorbelegt.
+ *
+ * Der Bezug ist hier deterministisch belegt und nicht geraten: das Bild stammt
+ * nachweislich von genau der Seite, die das Produkt beschreibt
+ * (assets.bilder[].quelle_seite === produkte[].url, verknüpft in merge.js).
+ * Deshalb bekommt der Post auch eine echte bild_begruendung — assignLayouts
+ * wertet einen Pick ohne Begründung sonst als blinden Griff ins Regal.
+ *
+ * Nur wenn das Modell nicht bereits selbst ein Bild gewählt hat: dessen
+ * inhaltliche Wahl aus dem Bild-Katalog ist die feinere.
+ */
+function belegeProduktBilder(posts, profile, poolSet) {
+  const nachName = new Map(
+    asArray(profile.produkte)
+      .filter((p) => p?.name)
+      .map((p) => [p.name.toLowerCase(), p])
+  );
+  const belegt = new Set(
+    asArray(posts).map((p) => p.visual?.asset_path).filter(Boolean)
+  );
+  let vorbelegt = 0;
+
+  for (const post of asArray(posts)) {
+    const ref = String(post.produkt_ref ?? "").trim();
+    if (!ref || !post.visual || post.visual.asset_path) continue;
+    const produkt = nachName.get(ref.toLowerCase());
+    if (!produkt) continue;
+    const bild = asArray(produkt.bilder).find((b) => poolSet.has(b) && !belegt.has(b));
+    if (!bild) continue;
+    belegt.add(bild);
+    post.visual.asset_path = bild;
+    post.visual.bild_begruendung =
+      `Motiv von der Produktseite „${produkt.name}“ (${produkt.url}) — Bildquelle und Beitragsthema sind dieselbe Seite.`;
+    vorbelegt++;
+  }
+  return vorbelegt;
 }
 
 /** Call ausführen, Teilergebnis gegen das Schema prüfen, bei Fehler genau einmal wiederholen. */
@@ -312,7 +387,14 @@ Regeln für den Contentplan:
 - Pro Woche 3 Beiträge; die Kanäle über die 4 Wochen ausgewogen streuen (nicht drei gleiche Kanäle in einer Woche).
 - Reihenfolge nach date aufsteigend; realistische Wochentage (Mo–Fr).
 - pillar_id nur aus den ids der content_pillars.
-- source_refs: konkrete URLs aus den gelieferten Daten (Produkt- oder Quellseiten).`;
+- source_refs: konkrete URLs aus den gelieferten Daten (Produkt- oder Quellseiten).
+- produkt_ref: MINDESTENS 4 der 12 Einträge müssen ein konkretes Produkt bzw.
+  eine konkrete Leistung bespielen. Trage dort den Namen EXAKT so ein, wie er in
+  <ci_profil> unter produkte[].name steht. Bevorzuge dabei Produkte, die im
+  Katalog eigene Bilder mitbringen (produkte[].bilder nicht leer) — für die gibt
+  es echtes Bildmaterial statt eines generierten Motivs. Für alle übrigen
+  Einträge produkt_ref auf "" setzen.
+  Gibt es weniger als 4 Produkte im Katalog, nimm so viele wie vorhanden.`;
 
   const content = `<ci_profil>
 ${JSON.stringify(compactProfile(profile), null, 2)}
@@ -360,7 +442,10 @@ Designsystem anschließend Vorlage/Layout aus, du wählst sie NICHT selbst:
 Über die 12 Posts muss jeder der vier Werte mindestens einmal vorkommen.
 
 Weitere Regeln:
-- date, platform, pillar_id jedes Posts stimmen exakt mit seinem Contentplan-Eintrag überein.
+- date, platform, pillar_id, produkt_ref jedes Posts stimmen exakt mit seinem Contentplan-Eintrag überein.
+- Ein Post mit gesetztem produkt_ref bespielt dieses Produkt konkret: Nutzen,
+  Anwendung, Eigenschaften. Keine allgemeine Firmenaussage mit angehängtem
+  Produktnamen.
 - Kein Post ist eine Kopie eines anderen Posts (auch nicht plattformübergreifend).
 - pillar_id nur aus den ids der Strategie-Pillars.
 - visual.headline: max. 8 Wörter (wird groß gerendert), visual.subline: max. 15 Wörter.
@@ -618,6 +703,9 @@ function offlinePackage(profile, input, audit) {
       date: isoDate(addDays(start, offset)),
       platform,
       pillar_id: pillar,
+      // prod() fällt ohne Katalog auf den Platzhalter "Leistungen" zurück —
+      // der ist kein Produkt und darf keine Produktbindung vortäuschen.
+      produkt_ref: products.length ? p.name : "",
       objective: "Vertrauensaufbau",
       format: platform === "instagram" ? "Single Image" : "Beitrag mit Visual",
       topic: p.name,
@@ -640,6 +728,7 @@ function offlinePackage(profile, input, audit) {
       date: entry.date,
       platform: entry.platform,
       pillar_id: entry.pillar_id,
+      produkt_ref: entry.produkt_ref,
       headline: `${p.name} im Überblick`,
       body: `[OFFLINE-TESTTEXT] ${p.desc || input.company.description}`,
       cta: "Mehr erfahren.",
@@ -1010,6 +1099,23 @@ function buildQa(input, profile, parts, layoutStats, audit, { offline = false } 
     kpiDigits.length ? `Ziffern gefunden in: ${kpiDigits.join(" | ")}` : "Alle KPIs sind reine Kennzahlen-Namen."
   );
 
+  // Produktbindung: Ziel sind 4 von 12 Posts, gedeckelt durch die Katalogtiefe.
+  // Bei Echtermann waren zwölf von zwölf Posts allgemeine Firmenaussagen —
+  // mit sechs Katalogeinträgen ohne Bilder war nichts anderes möglich.
+  const katalogNamen = new Set(
+    asArray(profile.produkte).filter((p) => p?.name).map((p) => p.name.toLowerCase())
+  );
+  const mitProdukt = asArray(parts.social_posts)
+    .filter((p) => katalogNamen.has(String(p.produkt_ref ?? "").trim().toLowerCase()));
+  const zielQuote = Math.min(4, katalogNamen.size);
+  check(
+    "Produktbezug im Contentplan",
+    mitProdukt.length >= zielQuote,
+    zielQuote === 0
+      ? "Kein Produktkatalog vorhanden — Produktbindung nicht prüfbar."
+      : `${mitProdukt.length} von 12 Posts an ein Katalogprodukt gebunden (Ziel: ${zielQuote}).`
+  );
+
   const warnings = [
     "Strategische Ziele und Zielgruppenprioritäten wurden aus öffentlichen Website-Inhalten abgeleitet und müssen vom Unternehmen bestätigt werden.",
     "Alle Texte und Motive sind Entwürfe (Status needs_review) und benötigen vor Veröffentlichung eine fachliche Freigabe.",
@@ -1055,13 +1161,28 @@ function buildQa(input, profile, parts, layoutStats, audit, { offline = false } 
     warnings.push(`QA-Check fehlgeschlagen: ${failed.name} — ${failed.details}`);
   }
 
+  // Datenlücken aus dem Crawl. Sie standen bisher nur als console.warn in
+  // crawl.js — beim Echtermann-Lauf WURDE "Keine leistungen-Seite gefunden"
+  // ausgegeben und ging im Scrollback unter, Minuten bevor das Ergebnis kam.
+  // Ab hier tragen sie den Status.
+  const datenluecken = asArray(profile.meta?.datenluecken);
+  for (const luecke of datenluecken) warnings.push(`Datenlücke im Crawl: ${luecke}`);
+
   return {
-    status: "needs_review",
+    // "unvollstaendig" ist maschinell filterbar: ein Lauf mit fehlender
+    // Produktseite oder Notauswahl darf nicht wie ein sauberer aussehen.
+    status: datenluecken.length ? "unvollstaendig" : "needs_review",
     warnings,
+    datenluecken,
     checks,
     // Protokoll der Pool-Kuratierung: ein leerer oder dünner Pool soll erklärbar
     // sein, ohne den Code zu lesen.
     bildpool: {
+      // Zahlen zuerst — damit auf einen Blick sichtbar ist, wie viel Material
+      // tatsächlich da war und wie viel davon in Posts gelandet ist.
+      verfuegbar: asArray(layoutStats.pool).length,
+      genutzt: layoutStats.imageSlots ?? 0,
+      ki_motive: layoutStats.kiMotive ?? 0,
       nutzbar: asArray(layoutStats.pool),
       ausgeschlossen: asArray(layoutStats.ausgeschlossen),
     },
@@ -1138,6 +1259,12 @@ export async function generateMarketingPackage(outDir, { offline = false } = {})
   // wirklich ein Motiv erzeugt werden kann. Ohne Key (oder offline) bleibt es
   // bei der alten Rechnung: so viele Fotomotive wie Bilder.
   const kiSlots = !offline && hasOpenRouterKey() ? MAX_KI_MOTIVE : 0;
+  // Produktbilder VOR assignLayouts: dort zählt ein gesetzter asset_path als
+  // Modell-Pick (Bild-Affinität +2) und sichert dem Post einen Foto-Slot.
+  const produktBilder = belegeProduktBilder(
+    parts.social_posts, profile, new Set(imagePool(profile, outDir).pool)
+  );
+  if (produktBilder) console.log(`  ✓ ${produktBilder} Post(s) mit Bild von der eigenen Produktseite belegt`);
   const layoutStats = assignLayouts(parts.social_posts, profile, outDir, input.company.name, bildKatalog, { kiSlots });
   // Motiv-Vorlagen nach der Bildzuordnung — Foto-Vorlagen für jeden Foto-Archetyp,
   // auch wenn dessen Motiv erst beim Rendern entsteht.
